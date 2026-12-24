@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/litelink-core",
+    "crates/litelink-desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+# Aggressive size & memory optimization for release builds.
+# Typical RAM usage: ~6-12 MB (headless) / ~25-45 MB (native GUI).
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

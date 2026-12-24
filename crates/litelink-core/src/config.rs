@@ -1,0 +1,73 @@
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+
+use crate::DEFAULT_PORT;
+
+/// A persistently paired device in the LiteLink ecosystem (no re-pairing needed).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairedDevice {
+    pub device_id: String,
+    pub name: String,
+    pub model: String,
+    pub platform: String, // "android" | "ios" | "desktop"
+    pub token: String,
+    pub paired_unix: u64,
+    pub last_seen_unix: u64,
+    #[serde(default)]
+    pub muted_apps: Vec<String>,
+}
+
+/// Persisted configuration for LiteLink desktop.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub device_id: String,
+    pub device_name: String,
+    pub port: u16,
+    pub auto_sync_clipboard: bool,
+    pub show_toast_notifications: bool,
+    pub watch_outbox_folder: bool,
+    pub close_to_tray: bool,
+    pub start_with_windows: bool,
+    pub download_dir: String,
+    pub outbox_dir: String,
+    #[serde(default)]
+    pub paired_devices: Vec<PairedDevice>,
+}
+
+impl AppConfig {
+    pub fn generate(device_name: String, download_dir: String, outbox_dir: String) -> Self {
+        Self {
+            device_id: generate_device_id(),
+            device_name,
+            port: DEFAULT_PORT,
+            auto_sync_clipboard: true,
+            show_toast_notifications: true,
+            watch_outbox_folder: true,
+            close_to_tray: true,
+            start_with_windows: false,
+            download_dir,
+            outbox_dir,
+            paired_devices: Vec::new(),
+        }
+    }
+}
+
+/// Generate a 6-digit numeric pairing verification code.
+pub fn generate_pin() -> String {
+    let mut rng = rand::thread_rng();
+    format!("{:06}", rng.gen_range(0..1_000_000))
+}
+
+/// Generate a cryptographically random 192-bit hex token.
+pub fn generate_token() -> String {
+    let mut bytes = [0u8; 24];
+    rand::thread_rng().fill(&mut bytes);
+    hex::encode(bytes)
+}
+
+/// Generate a stable random device identifier.
+pub fn generate_device_id() -> String {
+    let mut bytes = [0u8; 8];
+    rand::thread_rng().fill(&mut bytes);
+    format!("pc-{}", hex::encode(bytes))
+}
