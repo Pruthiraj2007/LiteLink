@@ -1,4 +1,5 @@
 mod autostart;
+mod bluetooth;
 mod clipboard;
 mod discovery;
 mod folder_watch;
@@ -20,6 +21,7 @@ fn main() -> Result<()> {
 
     let state = AppState::load_or_init()?;
     clipboard::spawn_clipboard_watcher(state.clone());
+    bluetooth::spawn_bluetooth_watcher(state.clone());
 
     // Compact 2-worker Tokio runtime keeps resident memory very low.
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -62,10 +64,18 @@ fn main() -> Result<()> {
             ..Default::default()
         };
         let app_state = state.clone();
+        let rt_handle = rt.handle().clone();
         eframe::run_native(
             "LiteLink",
             options,
-            Box::new(move |cc| Ok(Box::new(gui::LiteLinkApp::new(cc, app_state, tray_signals)))),
+            Box::new(move |cc| {
+                Ok(Box::new(gui::LiteLinkApp::new(
+                    cc,
+                    app_state,
+                    tray_signals,
+                    rt_handle,
+                )))
+            }),
         )
         .map_err(|e| anyhow::anyhow!("GUI error: {e}"))?;
         drop(tray);

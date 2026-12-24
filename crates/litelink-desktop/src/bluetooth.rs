@@ -1,0 +1,200 @@
+use std::time::Duration;
+
+use crate::state::{unix_now, AppState, BluetoothDeviceInfo};
+
+#[cfg(target_os = "windows")]
+mod win_bt {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SYSTEMTIME {
+        w_year: u16,
+        w_month: u16,
+        w_day_of_week: u16,
+        w_day: u16,
+        w_hour: u16,
+        w_minute: u16,
+        w_second: u16,
+        w_milliseconds: u16,
+    }
+
+    #[repr(C)]
+    struct BLUETOOTH_DEVICE_SEARCH_PARAMS {
+        dw_size: u32,
+        f_return_authenticated: i32,
+        f_return_remembered: i32,
+        f_return_unknown: i32,
+        f_return_connected: i32,
+        f_issue_inquiry: i32,
+        c_timeout_multiplier: u8,
+        h_radio: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct BLUETOOTH_DEVICE_INFO {
+        dw_size: u32,
+        address: u64,
+        ul_classof_device: u32,
+        f_connected: i32,
+        f_remembered: i32,
+        f_authenticated: i32,
+        st_last_seen: SYSTEMTIME,
+        st_last_used: SYSTEMTIME,
+        sz_name: [u16; 248],
+    }
+
+    #[link(name = "bthprops")]
+    extern "system" {
+        fn BluetoothFindFirstDevice(
+            p_btsp: *const BLUETOOTH_DEVICE_SEARCH_PARAMS,
+            pbtdi: *mut BLUETOOTH_DEVICE_INFO,
+        ) -> *mut c_void;
+        fn BluetoothFindNextDevice(
+            h_find: *mut c_void,
+            pbtdi: *mut BLUETOOTH_DEVICE_INFO,
+        ) -> i32;
+        fn BluetoothFindDeviceClose(h_find: *mut c_void) -> i32;
+    }
+
+    pub fn list_bluetooth_devices(include_inquiry: bool) -> Vec<(String, String, u32, bool, bool)> {
+        let params = BLUETOOTH_DEVICE_SEARCH_PARAMS {
+            dw_size: std::mem::size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32,
+            f_return_authenticated: 1,
+            f_return_remembered: 1,
+            f_return_unknown: if include_inquiry { 1 } else { 0 },
+            f_return_connected: 1,
+            f_issue_inquiry: if include_inquiry { 1 } else { 0 },
+            c_timeout_multiplier: 2,
+            h_radio: std::ptr::null_mut(),
+        };
+
+        let mut info = BLUETOOTH_DEVICE_INFO {
+            dw_size: std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32,
+            address: 0,
+            ul_classof_device: 0,
+            f_connected: 0,
+            f_remembered: 0,
+            f_authenticated: 0,
+            st_last_seen: SYSTEMTIME {
+                w_year: 0,
+                w_month: 0,
+                w_day_of_week: 0,
+                w_day: 0,
+                w_hour: 0,
+                w_minute: 0,
+                w_second: 0,
+                w_milliseconds: 0,
+            },
+            st_last_used: SYSTEMTIME {
+                w_year: 0,
+                w_month: 0,
+                w_day_of_week: 0,
+                w_day: 0,
+                w_hour: 0,
+                w_minute: 0,
+                w_second: 0,
+                w_milliseconds: 0,
+            },
+            sz_name: [0u16; 248],
+        };
+
+        let mut results = Vec::new();
+        unsafe {
+            let handle = BluetoothFindFirstDevice(&params, &mut info);
+            if handle.is_null() {
+                return results;
+            }
+            loop {
+                let nul_pos = info.sz_name.iter().position(|&c| c == 0).unwrap_or(info.sz_name.len());
+                let name = String::from_utf16_lossy(&info.sz_name[..nul_pos]).trim().to_string();
+                let addr = format_bt_addr(info.address);
+                if !name.is_empty() {
+                    results.push((
+                        name,
+                        addr,
+                        info.ul_classof_device,
+                        info.f_connected != 0,
+                        info.f_remembered != 0 || info.f_authenticated != 0,
+                    ));
+                }
+                if BluetoothFindNextDevice(handle, &mut info) == 0 {
+                    break;
+                }
+            }
+            let _ = BluetoothFindDeviceClose(handle);
+        }
+        results
+    }
+
+    fn format_bt_addr(addr: u64) -> String {
+        format!(
+            "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+            (addr >> 40) & 0xFF,
+            (addr >> 32) & 0xFF,
+            (addr >> 24) & 0xFF,
+            (addr >> 16) & 0xFF,
+            (addr >> 8) & 0xFF,
+            addr & 0xFF,
+        )
+    }
+}
+
+/// Returns true when the Bluetooth Class of Device indicates a phone / smartphone.
+fn is_phone_class(class_of_device: u32) -> bool {
+    // Major Device Class bits [12:8]: 0x02 = Phone
+    ((class_of_device >> 8) & 0x1F) == 0x02
+}
+
+/// Perform an immediate Bluetooth scan (uses zero extra crates and minimal RAM).
+pub fn scan_bluetooth_now(state: &AppState, include_inquiry: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        let raw = win_bt::list_bluetooth_devices(include_inquiry);
+        let now = unix_now();
+        let mut devices: Vec<BluetoothDeviceInfo> = raw
+            .into_iter()
+            .map(|(name, address, class, connected, paired)| BluetoothDeviceInfo {
+                name,
+                address,
+                is_phone: is_phone_class(class),
+                connected,
+                paired,
+                last_seen_unix: now,
+            })
+            .collect();
+
+        // Put phones first, then connected devices, then alphabetical.
+        devices.sort_by(|a, b| {
+            b.is_phone
+                .cmp(&a.is_phone)
+                .then_with(|| b.connected.cmp(&a.connected))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+
+        let phone_count = devices.iter().filter(|d| d.is_phone).count();
+        state.set_bluetooth_devices(devices);
+        if include_inquiry {
+            state.push_activity(format!("Bluetooth scan complete ({phone_count} phone(s) found)"));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (state, include_inquiry);
+    }
+}
+
+/// Spawns a lightweight background thread polling paired/connected Bluetooth devices.
+pub fn spawn_bluetooth_watcher(state: AppState) {
+    std::thread::Builder::new()
+        .name("litelink-bluetooth".to_string())
+        .spawn(move || {
+            // Instant initial scan so paired phones (e.g. vivo T4 5G) show up immediately.
+            scan_bluetooth_now(&state, false);
+            loop {
+                std::thread::sleep(Duration::from_secs(6));
+                scan_bluetooth_now(&state, false);
+            }
+        })
+        .ok();
+}

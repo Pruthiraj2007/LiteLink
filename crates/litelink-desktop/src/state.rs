@@ -44,10 +44,23 @@ pub struct ConnectedDevice {
 pub struct DiscoveredDevice {
     pub device_id: String,
     pub name: String,
+    #[allow(dead_code)]
     pub model: String,
     pub platform: String,
     pub ip: String,
     pub port: u16,
+    pub last_seen_unix: u64,
+}
+
+/// A phone or accessory discovered via native Windows Bluetooth (`bthprops.cpl`).
+#[derive(Debug, Clone)]
+pub struct BluetoothDeviceInfo {
+    pub name: String,
+    pub address: String,
+    pub is_phone: bool,
+    pub connected: bool,
+    pub paired: bool,
+    #[allow(dead_code)]
     pub last_seen_unix: u64,
 }
 
@@ -85,6 +98,7 @@ pub struct RuntimeData {
     pub next_conn_id: u64,
     pub clients: HashMap<u64, ConnectedDevice>,
     pub discovered: HashMap<String, DiscoveredDevice>,
+    pub bluetooth_devices: Vec<BluetoothDeviceInfo>,
     pub pending_pairings: HashMap<String, PendingPairing>,
     pub clipboard_history: VecDeque<ClipboardEntry>,
     pub last_clipboard_hash: String,
@@ -161,6 +175,7 @@ impl AppState {
             next_conn_id: 1,
             clients: HashMap::new(),
             discovered: HashMap::new(),
+            bluetooth_devices: Vec::new(),
             pending_pairings: HashMap::new(),
             clipboard_history: VecDeque::with_capacity(MAX_HISTORY_ITEMS),
             last_clipboard_hash: String::new(),
@@ -359,6 +374,22 @@ impl AppState {
             d.discovered
                 .retain(|_, v| now.saturating_sub(v.last_seen_unix) < 25);
         });
+    }
+
+    pub fn set_bluetooth_devices(&self, devices: Vec<BluetoothDeviceInfo>) {
+        self.with_lock(|d| {
+            d.bluetooth_devices = devices;
+        });
+    }
+
+    pub fn bluetooth_devices(&self) -> Vec<BluetoothDeviceInfo> {
+        self.with_lock(|d| d.bluetooth_devices.clone())
+    }
+
+    pub fn lan_ip(&self) -> String {
+        let ip = litelink_core::detect_lan_ip();
+        self.with_lock(|d| d.lan_ip = ip.clone());
+        ip
     }
 
     pub fn set_auto_sync_clipboard(&self, enabled: bool) {

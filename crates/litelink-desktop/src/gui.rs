@@ -8,7 +8,9 @@ use litelink_core::format_bytes;
 use litelink_core::protocol::ServerMessage;
 
 use crate::autostart::set_start_with_windows;
+use crate::bluetooth::scan_bluetooth_now;
 use crate::clipboard::write_system_clipboard;
+use crate::discovery::scan_wifi_subnet;
 use crate::state::{unix_now, AppState, ConnectedDevice, PairApprovalState};
 use crate::tray::TraySignals;
 
@@ -38,9 +40,11 @@ enum NavTab {
 pub struct LiteLinkApp {
     state: AppState,
     tray_signals: Option<TraySignals>,
+    rt_handle: tokio::runtime::Handle,
     tab: NavTab,
     clipboard_filter: String,
     device_name_draft: String,
+    manual_ip_draft: String,
     is_quitting: bool,
     window_hidden: bool,
 }
@@ -50,15 +54,18 @@ impl LiteLinkApp {
         cc: &eframe::CreationContext<'_>,
         state: AppState,
         tray_signals: Option<TraySignals>,
+        rt_handle: tokio::runtime::Handle,
     ) -> Self {
         apply_ecosystem_theme(&cc.egui_ctx);
         let device_name_draft = state.config().device_name;
         Self {
             state,
             tray_signals,
+            rt_handle,
             tab: NavTab::Home,
             clipboard_filter: String::new(),
             device_name_draft,
+            manual_ip_draft: String::new(),
             is_quitting: false,
             window_hidden: false,
         }
@@ -766,18 +773,103 @@ impl LiteLinkApp {
     }
 
     fn draw_devices(&mut self, ui: &mut egui::Ui) {
-        let (paired, online_ids, discovered) = self.state.with_lock(|d| {
+        let (paired, online_ids, discovered, bt_devices) = self.state.with_lock(|d| {
             let online: Vec<_> = d.clients.values().map(|c| c.device_id.clone()).collect();
             let disc: Vec<_> = d.discovered.values().cloned().collect();
-            (d.config.paired_devices.clone(), online, disc)
+            (
+                d.config.paired_devices.clone(),
+                online,
+                disc,
+                d.bluetooth_devices.clone(),
+            )
         });
+        let lan_ip = self.state.lan_ip();
+        let port = self.state.config().port;
 
         ui.label(RichText::new("Devices").size(22.0).strong().color(TEXT_PRIMARY));
         ui.label(
-            RichText::new("Devices on your Wi-Fi discover each other automatically — pair once, stay connected.")
+            RichText::new("Auto-discovers phones via Bluetooth and Wi-Fi — pair once, stay connected.")
                 .size(13.0)
                 .color(TEXT_MUTED),
         );
+        ui.add_space(10.0);
+
+        // Quick action bar + PC address info
+        card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if primary_button(ui, "Scan Bluetooth").clicked() {
+                    let st = self.state.clone();
+                    std::thread::spawn(move || scan_bluetooth_now(&st, true));
+                    self.state.push_activity("Scanning nearby Bluetooth devices…");
+                }
+                if ui.button("Scan Wi-Fi Subnet").clicked() {
+                    let st = self.state.clone();
+                    self.rt_handle.spawn(async move {
+                        scan_wifi_subnet(st).await;
+                    });
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("This PC: {lan_ip}:{port}"))
+                            .size(12.0)
+                            .monospace()
+                            .color(TEXT_MUTED),
+                    );
+                });
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Tip: If Wi-Fi doesn't find your phone, check that your Wi-Fi network is set to Private in Windows Settings (Public blocks broadcast discovery).")
+                    .size(11.5)
+                    .color(TEXT_MUTED),
+            );
+        });
+        ui.add_space(14.0);
+
+        // Bluetooth section (shows paired/connected phones immediately via Windows bthprops.cpl)
+        ui.label(RichText::new("Nearby via Bluetooth").size(15.0).strong().color(TEXT_PRIMARY));
+        ui.add_space(6.0);
+        if bt_devices.is_empty() {
+            card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    RichText::new("No Bluetooth devices detected yet. Turn on Bluetooth and click Scan Bluetooth.")
+                        .color(TEXT_MUTED),
+                );
+            });
+        } else {
+            for bt in &bt_devices {
+                card_frame(BG_CARD, if bt.is_phone { ACCENT } else { BORDER_SUBTLE }).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&bt.name).size(14.0).strong().color(TEXT_PRIMARY));
+                                if bt.is_phone {
+                                    ui.label(RichText::new("Phone").size(11.0).color(ACCENT).strong());
+                                }
+                                let (st_label, st_col) = if bt.connected {
+                                    ("Connected", GREEN)
+                                } else if bt.paired {
+                                    ("Paired", AMBER)
+                                } else {
+                                    ("Nearby", TEXT_MUTED)
+                                };
+                                ui.label(RichText::new(st_label).size(11.5).color(st_col));
+                            });
+                            ui.label(
+                                RichText::new(format!("Bluetooth • {}", bt.address))
+                                    .size(11.5)
+                                    .monospace()
+                                    .color(TEXT_MUTED),
+                            );
+                        });
+                    });
+                });
+                ui.add_space(6.0);
+            }
+        }
         ui.add_space(14.0);
 
         ui.label(RichText::new("Paired Ecosystem Devices").size(15.0).strong().color(TEXT_PRIMARY));
@@ -832,7 +924,7 @@ impl LiteLinkApp {
         ui.add_space(6.0);
         if discovered.is_empty() {
             ui.label(
-                RichText::new("Scanning local network via UDP port 47891…")
+                RichText::new("Scanning local network via UDP port 47891 (both 255.255.255.255 and subnet broadcast)…")
                     .size(12.5)
                     .color(TEXT_MUTED),
             );
@@ -852,6 +944,30 @@ impl LiteLinkApp {
                 ui.add_space(6.0);
             }
         }
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Manual IP:").size(12.5).color(TEXT_MUTED));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.manual_ip_draft)
+                    .hint_text("e.g. 192.168.31.120")
+                    .desired_width(160.0),
+            );
+            if ui.button("Add Device").clicked() && !self.manual_ip_draft.trim().is_empty() {
+                let ip = self.manual_ip_draft.trim().to_string();
+                self.state.record_discovered(crate::state::DiscoveredDevice {
+                    device_id: format!("manual-{ip}"),
+                    name: format!("Phone ({ip})"),
+                    model: "Manual Wi-Fi".to_string(),
+                    platform: "android".to_string(),
+                    ip: ip.clone(),
+                    port,
+                    last_seen_unix: unix_now(),
+                });
+                self.state.push_activity(format!("Added manual device {ip}:{port}"));
+                self.manual_ip_draft.clear();
+            }
+        });
     }
 
     fn draw_settings(&mut self, ui: &mut egui::Ui) {

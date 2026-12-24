@@ -66,7 +66,6 @@ object DiscoveryClient {
 
     suspend fun broadcastLoop(ctx: Context) = withContext(Dispatchers.IO) {
         val socket = runCatching { DatagramSocket().apply { broadcast = true } }.getOrNull() ?: return@withContext
-        val target = InetAddress.getByName("255.255.255.255")
         try {
             while (currentCoroutineContext().isActive) {
                 val payload = JSONObject().apply {
@@ -78,13 +77,31 @@ object DiscoveryClient {
                     put("platform", "android")
                     put("port", 47890)
                 }.toString().toByteArray(Charsets.UTF_8)
-                runCatching {
-                    socket.send(DatagramPacket(payload, payload.size, target, DISCOVERY_PORT))
+
+                for (addr in broadcastAddresses()) {
+                    runCatching {
+                        socket.send(DatagramPacket(payload, payload.size, addr, DISCOVERY_PORT))
+                    }
                 }
-                delay(3000)
+                delay(2500)
             }
         } finally {
             socket.close()
         }
+    }
+
+    private fun broadcastAddresses(): List<InetAddress> {
+        val out = mutableListOf(InetAddress.getByName("255.255.255.255"))
+        runCatching {
+            val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val ni = interfaces.nextElement()
+                if (!ni.isUp || ni.isLoopback) continue
+                for (ia in ni.interfaceAddresses) {
+                    ia.broadcast?.let { if (!out.contains(it)) out.add(it) }
+                }
+            }
+        }
+        return out
     }
 }
