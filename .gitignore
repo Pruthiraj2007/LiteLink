@@ -1,0 +1,21 @@
+# Build artifacts
+/target/
+**/*.rs.bk
+
+# Android build artifacts & signing secrets
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Local runtime state / pairing secrets
+config.json
+.litelink/
+
+# IDE
+.vscode/
+.idea/
