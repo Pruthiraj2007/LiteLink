@@ -1,0 +1,57 @@
+//! Cross-platform login autostart (Windows Registry Run key & Linux XDG autostart).
+
+#[cfg(target_os = "windows")]
+pub fn set_start_with_windows(enable: bool) -> bool {
+    use std::process::Command;
+    const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    const APP_NAME: &str = "LiteLink";
+
+    if enable {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let cmd_val = format!("\"{}\"", exe.display());
+        Command::new("reg")
+            .args(["add", RUN_KEY, "/v", APP_NAME, "/t", "REG_SZ", "/d", &cmd_val, "/f"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    } else {
+        Command::new("reg")
+            .args(["delete", RUN_KEY, "/v", APP_NAME, "/f"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_start_with_windows(enable: bool) -> bool {
+    let Some(base) = directories::BaseDirs::new() else {
+        return false;
+    };
+    let dir = base.config_dir().join("autostart");
+    let path = dir.join("litelink.desktop");
+    if enable {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        if std::fs::create_dir_all(&dir).is_err() {
+            return false;
+        }
+        let content = format!(
+            "[Desktop Entry]\nType=Application\nName=LiteLink\nExec=\"{}\"\nIcon=litelink\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            exe.display()
+        );
+        std::fs::write(path, content).is_ok()
+    } else if path.exists() {
+        std::fs::remove_file(path).is_ok()
+    } else {
+        true
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+pub fn set_start_with_windows(_enable: bool) -> bool {
+    false
+}
