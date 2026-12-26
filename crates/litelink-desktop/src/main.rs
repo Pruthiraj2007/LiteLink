@@ -1,0 +1,111 @@
+#![cfg_attr(all(not(debug_assertions), feature = "gui"), windows_subsystem = "windows")]
+
+mod autostart;
+mod bluetooth;
+mod clipboard;
+mod discovery;
+mod folder_watch;
+#[cfg(feature = "gui")]
+mod gui;
+mod media;
+mod notifier;
+mod server;
+mod single_instance;
+mod state;
+#[cfg(feature = "gui")]
+mod tray;
+
+use anyhow::Result;
+use state::AppState;
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    #[cfg_attr(not(feature = "gui"), allow(unused_variables))]
+    let force_headless = args.iter().any(|a| a == "--headless");
+
+    let state = AppState::load_or_init()?;
+    let port = state.config().port;
+
+    // Enforce a single running desktop instance: if LiteLink is already open
+    // in the system tray, focus it instead of spawning duplicate processes
+    // that conflict on port 47890 and mismatch QR tokens!
+    let _instance_guard = match single_instance::acquire_or_focus(port) {
+        Some(guard) => guard,
+        None => return Ok(()),
+    };
+
+    clipboard::spawn_clipboard_watcher(state.clone());
+    bluetooth::spawn_bluetooth_watcher(state.clone());
+
+    // Compact 2-worker Tokio runtime keeps resident memory very low.
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+
+    let server_state = state.clone();
+    rt.spawn(async move {
+        if let Err(err) = server::run_server(server_state).await {
+            eprintln!("[litelink] Server error: {err:?}");
+        }
+    });
+
+    let beacon_state = state.clone();
+    rt.spawn(async move {
+        discovery::run_discovery_beacon(beacon_state).await;
+    });
+
+    let listener_state = state.clone();
+    rt.spawn(async move {
+        discovery::run_discovery_listener(listener_state).await;
+    });
+
+    let outbox_state = state.clone();
+    rt.spawn(async move {
+        folder_watch::run_outbox_watcher(outbox_state).await;
+    });
+
+    #[cfg(feature = "gui")]
+    if !force_headless {
+        let tray = tray::TrayHandle::init(state.clone());
+        let tray_signals = tray.as_ref().map(|t| t.signals.clone());
+
+        let options = eframe::NativeOptions {
+            viewport: eframe::egui::ViewportBuilder::default()
+                .with_inner_size([960.0, 640.0])
+                .with_min_inner_size([760.0, 520.0])
+                .with_title("LiteLink"),
+            ..Default::default()
+        };
+        let app_state = state.clone();
+        let rt_handle = rt.handle().clone();
+        eframe::run_native(
+            "LiteLink",
+            options,
+            Box::new(move |cc| {
+                Ok(Box::new(gui::LiteLinkApp::new(
+                    cc,
+                    app_state,
+                    tray_signals,
+                    rt_handle,
+                )))
+            }),
+        )
+        .map_err(|e| anyhow::anyhow!("GUI error: {e}"))?;
+        drop(tray);
+        return Ok(());
+    }
+
+    let cfg = state.config();
+    println!(
+        "LiteLink v{} service running on {} (port {}, UDP discovery {})",
+        env!("CARGO_PKG_VERSION"),
+        cfg.device_name,
+        cfg.port,
+        litelink_core::DISCOVERY_PORT
+    );
+    rt.block_on(async {
+        let _ = tokio::signal::ctrl_c().await;
+    });
+    Ok(())
+}
