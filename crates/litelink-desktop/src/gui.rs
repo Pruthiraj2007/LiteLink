@@ -2,10 +2,12 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, Color32, FontId, Frame, Layout, Margin, RichText, Rounding, Stroke, Vec2,
+    self, pos2, Align, Color32, FontId, Frame, Layout, Margin, Rect, RichText, Rounding, Sense,
+    Stroke, Vec2,
 };
 use litelink_core::format_bytes;
 use litelink_core::protocol::ServerMessage;
+use qrcode::{Color as QrColor, QrCode};
 
 use crate::autostart::set_start_with_windows;
 use crate::bluetooth::scan_bluetooth_now;
@@ -14,18 +16,70 @@ use crate::discovery::scan_wifi_subnet;
 use crate::state::{unix_now, AppState, ConnectedDevice, PairApprovalState};
 use crate::tray::TraySignals;
 
-const BG_CANVAS: Color32 = Color32::from_rgb(12, 16, 24);
-const BG_RAIL: Color32 = Color32::from_rgb(16, 21, 32);
-const BG_CARD: Color32 = Color32::from_rgb(21, 27, 40);
-const BG_CARD_ALT: Color32 = Color32::from_rgb(26, 33, 49);
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(38, 47, 68);
-const ACCENT: Color32 = Color32::from_rgb(79, 140, 255);
-const ACCENT_SOFT: Color32 = Color32::from_rgb(29, 49, 88);
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(238, 242, 250);
-const TEXT_MUTED: Color32 = Color32::from_rgb(142, 156, 182);
-const GREEN: Color32 = Color32::from_rgb(46, 204, 113);
-const AMBER: Color32 = Color32::from_rgb(245, 158, 11);
-const RED: Color32 = Color32::from_rgb(239, 68, 68);
+/// Color tokens derived directly from Stitch DESIGN.md ("LiteLink Design System").
+#[derive(Clone, Copy)]
+struct Palette {
+    is_dark: bool,
+    primary: Color32,
+    primary_container: Color32,
+    on_primary_container: Color32,
+    accent: Color32,
+    success: Color32,
+    success_container: Color32,
+    error: Color32,
+    bg_canvas: Color32,
+    bg_rail: Color32,
+    bg_card: Color32,
+    bg_card_high: Color32,
+    border: Color32,
+    text_primary: Color32,
+    text_muted: Color32,
+    nav_active_bg: Color32,
+}
+
+impl Palette {
+    fn dark() -> Self {
+        Self {
+            is_dark: true,
+            primary: Color32::from_rgb(0xB3, 0xC5, 0xFF),
+            primary_container: Color32::from_rgb(0x1D, 0x56, 0xC9),
+            on_primary_container: Color32::WHITE,
+            accent: Color32::from_rgb(0xFF, 0xB6, 0x88),
+            success: Color32::from_rgb(0x74, 0xDC, 0x8D),
+            success_container: Color32::from_rgb(0x0D, 0x53, 0x24),
+            error: Color32::from_rgb(0xFF, 0xB4, 0xAB),
+            bg_canvas: Color32::from_rgb(0x11, 0x13, 0x1A),
+            bg_rail: Color32::from_rgb(0x19, 0x1B, 0x22),
+            bg_card: Color32::from_rgb(0x1D, 0x1F, 0x27),
+            bg_card_high: Color32::from_rgb(0x28, 0x2A, 0x31),
+            border: Color32::from_rgb(0x36, 0x39, 0x46),
+            text_primary: Color32::from_rgb(0xE2, 0xE2, 0xEC),
+            text_muted: Color32::from_rgb(0xA4, 0xA8, 0xB9),
+            nav_active_bg: Color32::from_rgb(0x21, 0x30, 0x56),
+        }
+    }
+
+    fn light() -> Self {
+        Self {
+            is_dark: false,
+            primary: Color32::from_rgb(0x00, 0x3F, 0xA3),
+            primary_container: Color32::from_rgb(0x1D, 0x56, 0xC9),
+            on_primary_container: Color32::WHITE,
+            accent: Color32::from_rgb(0xE0, 0x7A, 0x2B),
+            success: Color32::from_rgb(0x14, 0x6C, 0x2E),
+            success_container: Color32::from_rgb(0xD7, 0xF5, 0xDF),
+            error: Color32::from_rgb(0xBA, 0x1A, 0x1A),
+            bg_canvas: Color32::from_rgb(0xFA, 0xF8, 0xFF),
+            bg_rail: Color32::from_rgb(0xF3, 0xF3, 0xFD),
+            bg_card: Color32::WHITE,
+            bg_card_high: Color32::from_rgb(0xE7, 0xE7, 0xF1),
+            border: Color32::from_rgb(0xD6, 0xD9, 0xE8),
+            text_primary: Color32::from_rgb(0x19, 0x1B, 0x22),
+            text_muted: Color32::from_rgb(0x55, 0x59, 0x69),
+            nav_active_bg: Color32::from_rgb(0xDF, 0xE7, 0xFD),
+        }
+    }
+}
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum NavTab {
@@ -42,9 +96,14 @@ pub struct LiteLinkApp {
     tray_signals: Option<TraySignals>,
     rt_handle: tokio::runtime::Handle,
     tab: NavTab,
+    is_dark: bool,
+    applied_dark: Option<bool>,
     clipboard_filter: String,
     device_name_draft: String,
     manual_ip_draft: String,
+    cached_qr_payload: String,
+    cached_qr_size: usize,
+    cached_qr_modules: Vec<bool>,
     is_quitting: bool,
     window_hidden: bool,
 }
@@ -56,18 +115,56 @@ impl LiteLinkApp {
         tray_signals: Option<TraySignals>,
         rt_handle: tokio::runtime::Handle,
     ) -> Self {
-        apply_ecosystem_theme(&cc.egui_ctx);
-        let device_name_draft = state.config().device_name;
-        Self {
+        let cfg = state.config();
+        let is_dark = cfg.theme_mode != "light";
+        let pal = if is_dark { Palette::dark() } else { Palette::light() };
+        apply_theme(&cc.egui_ctx, pal);
+
+        let mut app = Self {
             state,
             tray_signals,
             rt_handle,
             tab: NavTab::Home,
+            is_dark,
+            applied_dark: Some(is_dark),
             clipboard_filter: String::new(),
-            device_name_draft,
+            device_name_draft: cfg.device_name,
             manual_ip_draft: String::new(),
+            cached_qr_payload: String::new(),
+            cached_qr_size: 0,
+            cached_qr_modules: Vec::new(),
             is_quitting: false,
             window_hidden: false,
+        };
+        app.refresh_qr_if_needed();
+        app
+    }
+
+    fn palette(&self) -> Palette {
+        if self.is_dark { Palette::dark() } else { Palette::light() }
+    }
+
+    fn set_theme(&mut self, ctx: &egui::Context, dark: bool) {
+        self.is_dark = dark;
+        self.applied_dark = Some(dark);
+        let mode = if dark { "dark" } else { "light" }.to_string();
+        self.state.update_config(|c| c.theme_mode = mode);
+        apply_theme(ctx, self.palette());
+    }
+
+    fn refresh_qr_if_needed(&mut self) {
+        let payload = self.state.qr_pairing_payload();
+        if payload == self.cached_qr_payload {
+            return;
+        }
+        if let Ok(code) = QrCode::new(payload.as_bytes()) {
+            self.cached_qr_size = code.width();
+            self.cached_qr_modules = code
+                .to_colors()
+                .into_iter()
+                .map(|c| matches!(c, QrColor::Dark))
+                .collect();
+            self.cached_qr_payload = payload;
         }
     }
 
@@ -111,12 +208,18 @@ impl LiteLinkApp {
 impl eframe::App for LiteLinkApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_tray_and_close(ctx);
-        // Very low idle polling cadence keeps CPU near 0% and memory flat.
         ctx.request_repaint_after(Duration::from_millis(if self.window_hidden { 1500 } else { 400 }));
         if self.window_hidden {
             return;
         }
+        if self.applied_dark != Some(self.is_dark) {
+            apply_theme(ctx, self.palette());
+            self.applied_dark = Some(self.is_dark);
+        }
         self.handle_dropped_files(ctx);
+        self.refresh_qr_if_needed();
+
+        let pal = self.palette();
 
         let (notif_count, pending_count, connected_count, status_msg, transfers) =
             self.state.with_lock(|d| {
@@ -135,103 +238,137 @@ impl eframe::App for LiteLinkApp {
                 )
             });
 
-        // Left navigation rail
+        // Persistent left navigation rail (228px)
         egui::SidePanel::left("nav_rail")
-            .exact_width(184.0)
+            .exact_width(228.0)
             .resizable(false)
             .frame(
                 Frame::none()
-                    .fill(BG_RAIL)
-                    .inner_margin(Margin::symmetric(12.0, 16.0))
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE)),
+                    .fill(pal.bg_rail)
+                    .inner_margin(Margin::symmetric(14.0, 20.0))
+                    .stroke(Stroke::new(1.0_f32, pal.border)),
             )
             .show(ctx, |ui| {
-                self.draw_brand_header(ui, connected_count);
-                ui.add_space(18.0);
+                self.draw_brand_header(ui, pal, connected_count);
+                ui.add_space(22.0);
 
-                self.nav_button(ui, NavTab::Home, "Home", None, ACCENT);
-                self.nav_button(
+                self.nav_item(ui, pal, NavTab::Home, "Home", None, pal.primary_container);
+                self.nav_item(
                     ui,
+                    pal,
                     NavTab::Notifications,
                     "Notifications",
                     (notif_count > 0).then_some(notif_count),
-                    ACCENT,
+                    pal.primary_container,
                 );
-                self.nav_button(ui, NavTab::Files, "Files & Sync", None, ACCENT);
-                self.nav_button(ui, NavTab::Clipboard, "Clipboard", None, ACCENT);
-                self.nav_button(
+                self.nav_item(ui, pal, NavTab::Files, "Files & Sync", None, pal.primary_container);
+                self.nav_item(ui, pal, NavTab::Clipboard, "Clipboard", None, pal.primary_container);
+                self.nav_item(
                     ui,
+                    pal,
                     NavTab::Devices,
-                    "Devices",
+                    "Devices & QR",
                     (pending_count > 0).then_some(pending_count),
-                    AMBER,
+                    pal.accent,
                 );
-                self.nav_button(ui, NavTab::Settings, "Settings", None, ACCENT);
+                self.nav_item(ui, pal, NavTab::Settings, "Settings", None, pal.primary_container);
 
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.add_space(4.0);
                     let cfg = self.state.config();
                     ui.label(
-                        RichText::new(format!("PC • {}", cfg.device_name))
+                        RichText::new(format!("{} • {}", cfg.device_name, self.state.lan_ip()))
                             .size(11.5)
-                            .color(TEXT_MUTED),
+                            .color(pal.text_muted),
                     );
-                    ui.label(
-                        RichText::new("LiteLink Ecosystem v0.2")
-                            .size(11.0)
-                            .color(Color32::from_rgb(95, 108, 132)),
-                    );
+                    ui.add_space(10.0);
+
+                    // Sleek Dark / Light Theme Segmented Switch
+                    Frame::none()
+                        .fill(pal.bg_card_high)
+                        .rounding(Rounding::same(12.0))
+                        .inner_margin(Margin::same(4.0))
+                        .show(ui, |ui| {
+                            ui.columns(2, |cols| {
+                                let dark_sel = self.is_dark;
+                                if cols[0]
+                                    .add_sized(
+                                        [cols[0].available_width(), 28.0],
+                                        egui::Button::new(
+                                            RichText::new("Dark")
+                                                .size(12.0)
+                                                .strong()
+                                                .color(if dark_sel { pal.on_primary_container } else { pal.text_muted }),
+                                        )
+                                        .fill(if dark_sel { pal.primary_container } else { Color32::TRANSPARENT })
+                                        .rounding(Rounding::same(9.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.set_theme(ctx, true);
+                                }
+                                let light_sel = !self.is_dark;
+                                if cols[1]
+                                    .add_sized(
+                                        [cols[1].available_width(), 28.0],
+                                        egui::Button::new(
+                                            RichText::new("Light")
+                                                .size(12.0)
+                                                .strong()
+                                                .color(if light_sel { pal.on_primary_container } else { pal.text_muted }),
+                                        )
+                                        .fill(if light_sel { pal.primary_container } else { Color32::TRANSPARENT })
+                                        .rounding(Rounding::same(9.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.set_theme(ctx, false);
+                                }
+                            });
+                        });
                 });
             });
 
-        // Bottom live status / transfer bar
+        // Bottom live status bar
         egui::TopBottomPanel::bottom("status_strip")
             .frame(
                 Frame::none()
-                    .fill(BG_RAIL)
-                    .inner_margin(Margin::symmetric(16.0, 7.0))
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE)),
+                    .fill(pal.bg_rail)
+                    .inner_margin(Margin::symmetric(20.0, 9.0))
+                    .stroke(Stroke::new(1.0_f32, pal.border)),
             )
             .show(ctx, |ui| {
-                if !transfers.is_empty() {
-                    for t in &transfers {
-                        let p = match t.total_bytes {
-                            Some(total) if total > 0 => {
-                                (t.transferred_bytes as f32 / total as f32).clamp(0.0, 1.0)
-                            }
-                            _ => 0.4,
-                        };
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("{} {}", t.direction, t.file_name))
-                                    .size(12.0)
-                                    .color(TEXT_PRIMARY),
-                            );
-                            ui.add(egui::ProgressBar::new(p).desired_width(180.0).show_percentage());
-                        });
-                    }
+                for t in &transfers {
+                    let p = match t.total_bytes {
+                        Some(total) if total > 0 => (t.transferred_bytes as f32 / total as f32).clamp(0.0, 1.0),
+                        _ => 0.4,
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{} {}", t.direction, t.file_name)).size(12.0).color(pal.text_primary));
+                        ui.add(egui::ProgressBar::new(p).desired_width(180.0).show_percentage());
+                    });
                 }
                 ui.horizontal(|ui| {
-                    let dot_color = if connected_count > 0 { GREEN } else { AMBER };
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), 3.6, dot_color);
-                    ui.label(RichText::new(status_msg).size(12.0).color(TEXT_MUTED));
+                    let dot = if connected_count > 0 { pal.success } else { pal.accent };
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                    ui.painter().circle_filled(r.center(), 4.0, dot);
+                    ui.label(RichText::new(status_msg).size(12.0).color(pal.text_muted));
                 });
             });
 
-        // Main content workspace
+        // Main fluid content workspace
         egui::CentralPanel::default()
-            .frame(Frame::none().fill(BG_CANVAS).inner_margin(Margin::same(20.0)))
+            .frame(Frame::none().fill(pal.bg_canvas).inner_margin(Margin::same(26.0)))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.draw_pending_pairing_banner(ui);
+                    self.draw_pending_pairing_banner(ui, pal);
                     match self.tab {
-                        NavTab::Home => self.draw_home(ui),
-                        NavTab::Notifications => self.draw_notifications(ui),
-                        NavTab::Files => self.draw_files(ui),
-                        NavTab::Clipboard => self.draw_clipboard(ui),
-                        NavTab::Devices => self.draw_devices(ui),
-                        NavTab::Settings => self.draw_settings(ui),
+                        NavTab::Home => self.draw_home(ui, pal),
+                        NavTab::Notifications => self.draw_notifications(ui, pal),
+                        NavTab::Files => self.draw_files(ui, pal),
+                        NavTab::Clipboard => self.draw_clipboard(ui, pal),
+                        NavTab::Devices => self.draw_devices(ui, pal),
+                        NavTab::Settings => self.draw_settings(ui, pal, ctx),
                     }
                 });
             });
@@ -239,69 +376,59 @@ impl eframe::App for LiteLinkApp {
 }
 
 impl LiteLinkApp {
-    fn draw_brand_header(&self, ui: &mut egui::Ui, connected_count: usize) {
+    fn draw_brand_header(&self, ui: &mut egui::Ui, pal: Palette, connected_count: usize) {
         ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::hover());
-            let painter = ui.painter();
-            painter.rect_filled(rect, Rounding::same(8.0), ACCENT);
-            painter.circle_stroke(rect.center(), 8.0, Stroke::new(2.0_f32, Color32::WHITE));
-            painter.circle_filled(rect.center(), 2.8, Color32::WHITE);
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(rect, Rounding::same(12.0), pal.primary_container);
+            p.circle_stroke(rect.center(), 10.0, Stroke::new(2.2_f32, Color32::WHITE));
+            p.circle_filled(rect.center() + Vec2::new(4.0, -4.0), 3.0, pal.accent);
+            p.circle_filled(rect.center() + Vec2::new(-3.0, 3.0), 3.0, Color32::WHITE);
 
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             ui.vertical(|ui| {
-                ui.label(RichText::new("LiteLink").size(16.0).strong().color(TEXT_PRIMARY));
-                let status = if connected_count > 0 {
-                    RichText::new(format!("{connected_count} synced")).size(11.0).color(GREEN)
+                ui.label(RichText::new("LiteLink").size(19.0).strong().color(pal.text_primary));
+                if connected_count > 0 {
+                    ui.label(RichText::new(format!("{connected_count} synced live")).size(11.5).color(pal.success));
                 } else {
-                    RichText::new("Standby").size(11.0).color(TEXT_MUTED)
-                };
-                ui.label(status);
+                    ui.label(RichText::new("Ready to pair").size(11.5).color(pal.text_muted));
+                }
             });
         });
     }
 
-    fn nav_button(
+    fn nav_item(
         &mut self,
         ui: &mut egui::Ui,
+        pal: Palette,
         target: NavTab,
         label: &str,
         badge: Option<usize>,
         badge_color: Color32,
     ) {
         let selected = self.tab == target;
-        let fill = if selected { ACCENT_SOFT } else { Color32::TRANSPARENT };
-        let fg = if selected { TEXT_PRIMARY } else { TEXT_MUTED };
+        let fill = if selected { pal.nav_active_bg } else { Color32::TRANSPARENT };
+        let fg = if selected { pal.primary } else { pal.text_muted };
 
-        let frame = Frame::none()
+        let resp = Frame::none()
             .fill(fill)
-            .rounding(Rounding::same(9.0))
-            .inner_margin(Margin::symmetric(12.0, 9.0));
-
-        let resp = frame
+            .rounding(Rounding::same(12.0))
+            .inner_margin(Margin::symmetric(12.0, 10.0))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(label).size(13.5).color(fg).strong());
+                    draw_nav_icon(ui, target, fg);
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(label).size(13.5).strong().color(if selected { pal.text_primary } else { pal.text_muted }));
                     if let Some(count) = badge {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            Frame::none()
-                                .fill(badge_color)
-                                .rounding(Rounding::same(99.0))
-                                .inner_margin(Margin::symmetric(7.0, 1.0))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(count.to_string())
-                                            .size(11.0)
-                                            .color(Color32::WHITE)
-                                            .strong(),
-                                    );
-                                });
+                            pill_badge(ui, &count.to_string(), badge_color, Color32::WHITE);
                         });
                     }
                 });
             })
             .response
-            .interact(egui::Sense::click());
+            .interact(Sense::click());
 
         if resp.clicked() {
             self.tab = target;
@@ -309,7 +436,7 @@ impl LiteLinkApp {
         ui.add_space(4.0);
     }
 
-    fn draw_pending_pairing_banner(&mut self, ui: &mut egui::Ui) {
+    fn draw_pending_pairing_banner(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let pending: Vec<_> = self.state.with_lock(|d| {
             d.pending_pairings
                 .values()
@@ -319,132 +446,139 @@ impl LiteLinkApp {
         });
 
         for req in pending {
-            card_frame(BG_CARD_ALT, AMBER).show(ui, |ui| {
+            squircle_card(pal.bg_card, pal.accent, 18.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.label(
-                            RichText::new(format!("New device wants to join: {}", req.device_name))
-                                .size(14.5)
+                            RichText::new(format!("Pairing request from {}", req.device_name))
+                                .size(15.0)
                                 .strong()
-                                .color(TEXT_PRIMARY),
+                                .color(pal.text_primary),
                         );
                         ui.label(
-                            RichText::new(format!(
-                                "Verify this 6-digit code matches your phone: {}",
-                                req.verification_code
-                            ))
-                            .size(13.0)
-                            .color(AMBER),
+                            RichText::new(format!("Match code on your phone: {}", req.verification_code))
+                                .size(13.5)
+                                .strong()
+                                .color(pal.accent),
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(RichText::new("Reject").color(RED)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("Reject").color(pal.error)).fill(pal.bg_card_high).rounding(Rounding::same(10.0))).clicked() {
                             self.state.reject_pairing(&req.request_id);
                         }
-                        if primary_button(ui, "Approve & Pair").clicked() {
+                        if primary_btn(ui, pal, "Approve & Pair").clicked() {
                             self.state.approve_pairing(&req.request_id);
                         }
                     });
                 });
             });
-            ui.add_space(12.0);
+            ui.add_space(14.0);
         }
     }
 
-    fn draw_home(&mut self, ui: &mut egui::Ui) {
+    fn draw_home(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let (clients, paired_count, recent_activity, cfg) = self.state.with_lock(|d| {
             let clients: Vec<_> = d.clients.values().cloned().collect();
             let log: Vec<_> = d.activity_log.iter().take(6).cloned().collect();
             (clients, d.config.paired_devices.len(), log, d.config.clone())
         });
 
-        ui.label(RichText::new("Ecosystem Hub").size(22.0).strong().color(TEXT_PRIMARY));
-        ui.label(
-            RichText::new("Automatic background sync across your paired phone and PC.")
-                .size(13.0)
-                .color(TEXT_MUTED),
-        );
-        ui.add_space(16.0);
+        ui.label(RichText::new("Ecosystem Hub").size(28.0).strong().color(pal.text_primary));
+        ui.label(RichText::new("Your Windows PC and Android phone, effortlessly in sync.").size(13.5).color(pal.text_muted));
+        ui.add_space(18.0);
 
         if let Some(dev) = clients.first() {
-            self.draw_connected_hero_card(ui, dev);
+            self.draw_connected_hero(ui, pal, dev);
         } else {
-            card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
+            squircle_card(pal.bg_card, pal.border, 24.0).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(if paired_count == 0 {
-                            "No phone paired yet"
-                        } else {
-                            "Waiting for your paired phone to come online"
-                        })
-                        .size(16.5)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(if paired_count == 0 {
-                            "Open the LiteLink companion app on your Android phone (same Wi-Fi). It discovers this PC automatically — just approve the 6-digit match code once and it stays synced forever."
-                        } else {
-                            "As soon as your phone joins the same Wi-Fi network, LiteLink reconnects automatically in the background."
-                        })
-                        .size(13.0)
-                        .color(TEXT_MUTED),
-                    );
-                    ui.add_space(10.0);
-                    if ui.button("Open Devices").clicked() {
-                        self.tab = NavTab::Devices;
-                    }
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_max_width(470.0);
+                        pill_badge(
+                            ui,
+                            if paired_count == 0 { "First-time setup" } else { "Waiting on Wi-Fi" },
+                            pal.nav_active_bg,
+                            pal.primary,
+                        );
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(if paired_count == 0 {
+                                "Pair your phone in 2 seconds"
+                            } else {
+                                "Reconnecting to your paired phone"
+                            })
+                            .size(21.0)
+                            .strong()
+                            .color(pal.text_primary),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Open the LiteLink app on your phone, tap Scan PC QR Code, and point your camera here. No manual IP hunting or router glitches.")
+                                .size(13.5)
+                                .color(pal.text_muted),
+                        );
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if primary_btn(ui, pal, "Open Devices & QR").clicked() {
+                                self.tab = NavTab::Devices;
+                            }
+                            if secondary_btn(ui, pal, "Refresh QR").clicked() {
+                                self.state.rotate_qr_token();
+                                self.refresh_qr_if_needed();
+                            }
+                        });
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.draw_qr(ui, 148.0);
+                    });
                 });
             });
         }
 
-        ui.add_space(14.0);
+        ui.add_space(16.0);
 
-        // Quick sync controls grid
+        // Quick sync status cards
         ui.columns(3, |cols| {
-            card_frame(BG_CARD, BORDER_SUBTLE).show(&mut cols[0], |ui| {
+            squircle_card(pal.bg_card, pal.border, 16.0).show(&mut cols[0], |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("Clipboard Sync").size(13.0).strong().color(TEXT_PRIMARY));
-                ui.label(
-                    RichText::new(if cfg.auto_sync_clipboard { "Live" } else { "Paused" })
-                        .size(12.0)
-                        .color(if cfg.auto_sync_clipboard { GREEN } else { TEXT_MUTED }),
+                ui.label(RichText::new("Clipboard Sync").size(14.0).strong().color(pal.text_primary));
+                ui.add_space(4.0);
+                pill_badge(
+                    ui,
+                    if cfg.auto_sync_clipboard { "Live" } else { "Paused" },
+                    if cfg.auto_sync_clipboard { pal.success_container } else { pal.bg_card_high },
+                    if cfg.auto_sync_clipboard { pal.success } else { pal.text_muted },
                 );
-                ui.add_space(6.0);
-                if ui
-                    .button(if cfg.auto_sync_clipboard { "Pause" } else { "Resume" })
-                    .clicked()
-                {
+                ui.add_space(10.0);
+                if secondary_btn(ui, pal, if cfg.auto_sync_clipboard { "Pause" } else { "Resume" }).clicked() {
                     self.state.set_auto_sync_clipboard(!cfg.auto_sync_clipboard);
                 }
             });
 
-            card_frame(BG_CARD, BORDER_SUBTLE).show(&mut cols[1], |ui| {
+            squircle_card(pal.bg_card, pal.border, 16.0).show(&mut cols[1], |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("Auto-Sync Folder").size(13.0).strong().color(TEXT_PRIMARY));
-                ui.label(
-                    RichText::new(if cfg.watch_outbox_folder { "Watching Outbox" } else { "Off" })
-                        .size(12.0)
-                        .color(if cfg.watch_outbox_folder { GREEN } else { TEXT_MUTED }),
+                ui.label(RichText::new("Auto-Sync Outbox").size(14.0).strong().color(pal.text_primary));
+                ui.add_space(4.0);
+                pill_badge(
+                    ui,
+                    if cfg.watch_outbox_folder { "Watching" } else { "Off" },
+                    if cfg.watch_outbox_folder { pal.success_container } else { pal.bg_card_high },
+                    if cfg.watch_outbox_folder { pal.success } else { pal.text_muted },
                 );
-                ui.add_space(6.0);
-                if ui.button("Open Outbox").clicked() {
+                ui.add_space(10.0);
+                if secondary_btn(ui, pal, "Open Outbox").clicked() {
                     let _ = open::that(&cfg.outbox_dir);
                 }
             });
 
-            card_frame(BG_CARD, BORDER_SUBTLE).show(&mut cols[2], |ui| {
+            squircle_card(pal.bg_card, pal.border, 16.0).show(&mut cols[2], |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("Quick Drop").size(13.0).strong().color(TEXT_PRIMARY));
-                ui.label(
-                    RichText::new("Drag any file onto window")
-                        .size(12.0)
-                        .color(TEXT_MUTED),
-                );
-                ui.add_space(6.0);
-                if ui.button("Pick File…").clicked() {
+                ui.label(RichText::new("Drop Zone").size(14.0).strong().color(pal.text_primary));
+                ui.add_space(4.0);
+                ui.label(RichText::new("Drag any file onto this window").size(12.0).color(pal.text_muted));
+                ui.add_space(10.0);
+                if secondary_btn(ui, pal, "Send File").clicked() {
                     if let Some(paths) = rfd::FileDialog::new().pick_files() {
                         for p in paths {
                             let _ = self.state.offer_file(p, true);
@@ -456,76 +590,90 @@ impl LiteLinkApp {
         });
 
         ui.add_space(16.0);
-
-        // Activity feed
-        card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
+        squircle_card(pal.bg_card, pal.border, 16.0).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new("Recent Activity").size(14.0).strong().color(TEXT_PRIMARY));
-            ui.add_space(6.0);
+            ui.label(RichText::new("Recent Activity").size(15.0).strong().color(pal.text_primary));
+            ui.add_space(8.0);
             for line in recent_activity {
-                ui.label(RichText::new(format!("• {line}")).size(12.5).color(TEXT_MUTED));
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                    ui.painter().circle_filled(r.center(), 2.8, pal.primary);
+                    ui.label(RichText::new(line).size(13.0).color(pal.text_muted));
+                });
             }
         });
     }
 
-    fn draw_connected_hero_card(&mut self, ui: &mut egui::Ui, dev: &ConnectedDevice) {
-        card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
+    fn draw_connected_hero(&mut self, ui: &mut egui::Ui, pal: Palette, dev: &ConnectedDevice) {
+        squircle_card(pal.bg_card, pal.border, 24.0).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                // Simple vector phone silhouette
-                let (phone_rect, _) = ui.allocate_exact_size(Vec2::new(38.0, 66.0), egui::Sense::hover());
+                let (phone_rect, _) = ui.allocate_exact_size(Vec2::new(46.0, 78.0), Sense::hover());
                 let p = ui.painter();
-                p.rect_filled(phone_rect, Rounding::same(7.0), BG_CARD_ALT);
-                p.rect_stroke(phone_rect, Rounding::same(7.0), Stroke::new(1.5_f32, ACCENT));
+                p.rect_filled(phone_rect, Rounding::same(10.0), pal.bg_card_high);
+                p.rect_stroke(phone_rect, Rounding::same(10.0), Stroke::new(2.0_f32, pal.primary_container));
                 p.line_segment(
                     [
-                        egui::pos2(phone_rect.center().x - 6.0, phone_rect.bottom() - 7.0),
-                        egui::pos2(phone_rect.center().x + 6.0, phone_rect.bottom() - 7.0),
+                        pos2(phone_rect.center().x - 8.0, phone_rect.bottom() - 8.0),
+                        pos2(phone_rect.center().x + 8.0, phone_rect.bottom() - 8.0),
                     ],
-                    Stroke::new(1.5_f32, TEXT_MUTED),
+                    Stroke::new(2.0_f32, pal.text_muted),
                 );
 
-                ui.add_space(12.0);
+                ui.add_space(14.0);
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&dev.name).size(18.0).strong().color(TEXT_PRIMARY));
-                        ui.label(RichText::new("Online").size(12.0).color(GREEN).strong());
+                        ui.label(RichText::new(&dev.name).size(22.0).strong().color(pal.text_primary));
+                        pill_badge(ui, "Online", pal.success_container, pal.success);
                     });
-                    let subtitle = if dev.model.is_empty() {
+                    let sub = if dev.model.is_empty() {
                         format!("{} • {}", dev.platform, dev.addr)
                     } else {
                         format!("{} • {}", dev.model, dev.addr)
                     };
-                    ui.label(RichText::new(subtitle).size(12.5).color(TEXT_MUTED));
+                    ui.label(RichText::new(sub).size(12.5).color(pal.text_muted));
 
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if let Some(pct) = dev.telemetry.battery_percent {
-                            let color = if dev.telemetry.is_charging {
-                                GREEN
-                            } else if pct <= 20 {
-                                RED
+                    ui.add_space(8.0);
+                    if let Some(pct) = dev.telemetry.battery_percent {
+                        let bar_color = if dev.telemetry.is_charging {
+                            pal.success
+                        } else if pct <= 20 {
+                            pal.error
+                        } else {
+                            pal.primary_container
+                        };
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::ProgressBar::new(pct as f32 / 100.0)
+                                    .desired_width(120.0)
+                                    .desired_height(8.0)
+                                    .fill(bar_color),
+                            );
+                            let txt = if dev.telemetry.is_charging {
+                                format!("{pct}% • Charging")
                             } else {
-                                TEXT_PRIMARY
+                                format!("{pct}%")
                             };
-                            let suffix = if dev.telemetry.is_charging { " (Charging)" } else { "" };
-                            ui.label(RichText::new(format!("Battery: {pct}%{suffix}")).size(12.5).color(color));
-                        }
-                        if let Some(ssid) = &dev.telemetry.wifi_ssid {
-                            if !ssid.is_empty() {
-                                ui.label(RichText::new(format!("• Wi-Fi: {ssid}")).size(12.5).color(TEXT_MUTED));
-                            }
-                        }
-                    });
+                            ui.label(RichText::new(txt).size(12.5).strong().color(pal.text_primary));
+                        });
+                    }
                 });
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if primary_button(ui, "Ring Phone").clicked() {
+                    if primary_btn(ui, pal, "Ring Phone").clicked() {
                         self.state.broadcast(ServerMessage::RingPhone);
                         self.state.push_activity(format!("Ringing {}", dev.name));
                     }
-                    if ui.button("Sync Clipboard Now").clicked() {
+                    if secondary_btn(ui, pal, "Sync Clipboard").clicked() {
                         self.state.broadcast(ServerMessage::RequestClipboardPush);
+                    }
+                    if secondary_btn(ui, pal, "Send File").clicked() {
+                        if let Some(paths) = rfd::FileDialog::new().pick_files() {
+                            for p in paths {
+                                let _ = self.state.offer_file(p, true);
+                            }
+                            self.tab = NavTab::Files;
+                        }
                     }
                 });
             });
@@ -536,9 +684,9 @@ impl LiteLinkApp {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(&dev.media.title).size(13.5).strong().color(TEXT_PRIMARY));
+                        ui.label(RichText::new(&dev.media.title).size(14.0).strong().color(pal.text_primary));
                         if !dev.media.artist.is_empty() {
-                            ui.label(RichText::new(&dev.media.artist).size(12.0).color(TEXT_MUTED));
+                            ui.label(RichText::new(&dev.media.artist).size(12.0).color(pal.text_muted));
                         }
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -549,7 +697,7 @@ impl LiteLinkApp {
                             (if dev.media.playing { "Pause" } else { "Play" }, "play_pause"),
                             ("Prev", "prev"),
                         ] {
-                            if ui.button(label).clicked() {
+                            if secondary_btn(ui, pal, label).clicked() {
                                 self.state.broadcast(ServerMessage::MediaCommand {
                                     action: action.to_string(),
                                 });
@@ -561,218 +709,7 @@ impl LiteLinkApp {
         });
     }
 
-    fn draw_notifications(&mut self, ui: &mut egui::Ui) {
-        let notifs = self
-            .state
-            .with_lock(|d| d.notifications.iter().cloned().collect::<Vec<_>>());
-
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Notifications").size(22.0).strong().color(TEXT_PRIMARY));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if !notifs.is_empty() && ui.button("Dismiss All").clicked() {
-                    self.state.dismiss_all_notifications();
-                }
-            });
-        });
-        ui.label(
-            RichText::new("Mirrored live from your phone. Dismissing here also clears it on Android.")
-                .size(13.0)
-                .color(TEXT_MUTED),
-        );
-        ui.add_space(14.0);
-
-        if notifs.is_empty() {
-            card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("All caught up — no active phone notifications.").color(TEXT_MUTED));
-            });
-            return;
-        }
-
-        for n in notifs {
-            card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&n.app).size(12.0).strong().color(ACCENT));
-                            ui.label(RichText::new(relative_age(n.timestamp_unix)).size(11.0).color(TEXT_MUTED));
-                        });
-                        ui.label(RichText::new(&n.title).size(14.0).strong().color(TEXT_PRIMARY));
-                        ui.label(RichText::new(&n.body).size(13.0).color(TEXT_MUTED));
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Dismiss").clicked() {
-                            self.state.dismiss_notification(&n.id, true);
-                        }
-                        if ui.small_button("Mute App").clicked() {
-                            self.state.toggle_muted_app(&n.app);
-                            self.state.dismiss_notification(&n.id, false);
-                        }
-                    });
-                });
-            });
-            ui.add_space(8.0);
-        }
-    }
-
-    fn draw_files(&mut self, ui: &mut egui::Ui) {
-        let cfg = self.state.config();
-        ui.label(RichText::new("Files & Sync").size(22.0).strong().color(TEXT_PRIMARY));
-        ui.label(
-            RichText::new("Zero-buffer 64 KB streaming directly between disk and phone.")
-                .size(13.0)
-                .color(TEXT_MUTED),
-        );
-        ui.add_space(14.0);
-
-        card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                if primary_button(ui, "Send File to Phone…").clicked() {
-                    if let Some(paths) = rfd::FileDialog::new().pick_files() {
-                        for p in paths {
-                            let _ = self.state.offer_file(p, true);
-                        }
-                    }
-                }
-                if ui.button("Open Outbox (Auto-Sync)").clicked() {
-                    let _ = open::that(&cfg.outbox_dir);
-                }
-                if ui.button("Open Downloads").clicked() {
-                    let _ = open::that(&cfg.download_dir);
-                }
-            });
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(format!("Drop files into {} to send automatically, or drag onto this window.", cfg.outbox_dir))
-                    .size(12.0)
-                    .color(TEXT_MUTED),
-            );
-        });
-
-        ui.add_space(14.0);
-        ui.label(RichText::new("Outgoing Queue").size(15.0).strong().color(TEXT_PRIMARY));
-        ui.add_space(6.0);
-        let offered = self.state.offered_files_list();
-        if offered.is_empty() {
-            ui.label(RichText::new("No outgoing files right now.").color(TEXT_MUTED));
-        } else {
-            let mut remove_id = None;
-            for f in offered {
-                card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&f.name).strong().color(TEXT_PRIMARY));
-                        ui.label(RichText::new(format_bytes(f.size)).size(12.0).color(TEXT_MUTED));
-                        if f.auto_send {
-                            ui.label(RichText::new("auto").size(11.0).color(ACCENT));
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Remove").clicked() {
-                                remove_id = Some(f.id.clone());
-                            }
-                        });
-                    });
-                });
-                ui.add_space(6.0);
-            }
-            if let Some(id) = remove_id {
-                self.state.remove_offered_file(&id);
-            }
-        }
-
-        ui.add_space(14.0);
-        ui.label(RichText::new("Received from Phone").size(15.0).strong().color(TEXT_PRIMARY));
-        ui.add_space(6.0);
-        let received = self
-            .state
-            .with_lock(|d| d.received_files.iter().cloned().collect::<Vec<_>>());
-        if received.is_empty() {
-            ui.label(RichText::new("No received files yet.").color(TEXT_MUTED));
-        } else {
-            for f in received {
-                card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&f.name).strong().color(TEXT_PRIMARY));
-                        ui.label(RichText::new(format_bytes(f.size)).size(12.0).color(TEXT_MUTED));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Open").clicked() {
-                                let _ = open::that(&f.saved_path);
-                            }
-                        });
-                    });
-                });
-                ui.add_space(6.0);
-            }
-        }
-    }
-
-    fn draw_clipboard(&mut self, ui: &mut egui::Ui) {
-        let auto_sync = self.state.config().auto_sync_clipboard;
-        ui.label(RichText::new("Clipboard").size(22.0).strong().color(TEXT_PRIMARY));
-        ui.label(
-            RichText::new("Automatically synced in the background with echo-loop suppression.")
-                .size(13.0)
-                .color(TEXT_MUTED),
-        );
-        ui.add_space(12.0);
-
-        ui.horizontal(|ui| {
-            let mut toggle = auto_sync;
-            if ui.checkbox(&mut toggle, "Auto-sync clipboard").changed() {
-                self.state.set_auto_sync_clipboard(toggle);
-            }
-            ui.add_space(12.0);
-            ui.add(
-                egui::TextEdit::singleline(&mut self.clipboard_filter)
-                    .hint_text("Filter history…")
-                    .desired_width(200.0),
-            );
-            if ui.button("Clear History").clicked() {
-                self.state.with_lock(|d| d.clipboard_history.clear());
-            }
-        });
-        ui.add_space(12.0);
-
-        let filter = self.clipboard_filter.to_ascii_lowercase();
-        let history = self
-            .state
-            .with_lock(|d| d.clipboard_history.iter().cloned().collect::<Vec<_>>());
-        if history.is_empty() {
-            ui.label(RichText::new("Copy text on either device to see it appear here.").color(TEXT_MUTED));
-            return;
-        }
-
-        for entry in history {
-            if !filter.is_empty() && !entry.text.to_ascii_lowercase().contains(&filter) {
-                continue;
-            }
-            card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&entry.source).size(12.0).strong().color(ACCENT));
-                    ui.label(RichText::new(relative_age(entry.timestamp_unix)).size(11.0).color(TEXT_MUTED));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Copy").clicked() {
-                            let _ = write_system_clipboard(&entry.text);
-                        }
-                    });
-                });
-                let preview = if entry.text.chars().count() > 280 {
-                    let s: String = entry.text.chars().take(280).collect();
-                    format!("{s}…")
-                } else {
-                    entry.text.clone()
-                };
-                ui.label(RichText::new(preview).color(TEXT_PRIMARY));
-            });
-            ui.add_space(6.0);
-        }
-    }
-
-    fn draw_devices(&mut self, ui: &mut egui::Ui) {
+    fn draw_devices(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let (paired, online_ids, discovered, bt_devices) = self.state.with_lock(|d| {
             let online: Vec<_> = d.clients.values().map(|c| c.device_id.clone()).collect();
             let disc: Vec<_> = d.discovered.values().cloned().collect();
@@ -786,220 +723,435 @@ impl LiteLinkApp {
         let lan_ip = self.state.lan_ip();
         let port = self.state.config().port;
 
-        ui.label(RichText::new("Devices").size(22.0).strong().color(TEXT_PRIMARY));
+        ui.label(RichText::new("Devices & QR Pair").size(28.0).strong().color(pal.text_primary));
         ui.label(
-            RichText::new("Auto-discovers phones via Bluetooth and Wi-Fi — pair once, stay connected.")
-                .size(13.0)
-                .color(TEXT_MUTED),
+            RichText::new("Scan the QR code from the LiteLink Android app for instant pairing, or use Wi-Fi / Bluetooth.")
+                .size(13.5)
+                .color(pal.text_muted),
         );
-        ui.add_space(10.0);
+        ui.add_space(16.0);
 
-        // Quick action bar + PC address info
-        card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
+        // Hero QR Pairing Card
+        squircle_card(pal.bg_card, pal.border, 24.0).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                if primary_button(ui, "Scan Bluetooth").clicked() {
-                    let st = self.state.clone();
-                    std::thread::spawn(move || scan_bluetooth_now(&st, true));
-                    self.state.push_activity("Scanning nearby Bluetooth devices…");
-                }
-                if ui.button("Scan Wi-Fi Subnet").clicked() {
-                    let st = self.state.clone();
-                    self.rt_handle.spawn(async move {
-                        scan_wifi_subnet(st).await;
-                    });
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.draw_qr(ui, 184.0);
+                ui.add_space(20.0);
+                ui.vertical(|ui| {
+                    pill_badge(ui, "Recommended • Instant", pal.nav_active_bg, pal.primary);
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Scan to Pair Instantly").size(20.0).strong().color(pal.text_primary));
+                    ui.add_space(4.0);
                     ui.label(
-                        RichText::new(format!("This PC: {lan_ip}:{port}"))
-                            .size(12.0)
-                            .monospace()
-                            .color(TEXT_MUTED),
+                        RichText::new("Open LiteLink on your Android phone, go to Connect, and tap Scan PC QR Code.")
+                            .size(13.0)
+                            .color(pal.text_muted),
+                    );
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("PC Address:").size(12.5).color(pal.text_muted));
+                        ui.label(RichText::new(format!("{lan_ip}:{port}")).monospace().strong().color(pal.text_primary));
+                    });
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if primary_btn(ui, pal, "Scan Wi-Fi").clicked() {
+                            let st = self.state.clone();
+                            self.rt_handle.spawn(async move {
+                                scan_wifi_subnet(st).await;
+                            });
+                        }
+                        if secondary_btn(ui, pal, "Scan Bluetooth").clicked() {
+                            let st = self.state.clone();
+                            std::thread::spawn(move || scan_bluetooth_now(&st, true));
+                            self.state.push_activity("Scanning nearby Bluetooth devices…");
+                        }
+                        if secondary_btn(ui, pal, "Refresh QR").clicked() {
+                            self.state.rotate_qr_token();
+                            self.refresh_qr_if_needed();
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Tip: Make sure your Wi-Fi profile is set to Private in Windows Settings.")
+                            .size(11.5)
+                            .color(pal.text_muted),
                     );
                 });
             });
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("Tip: If Wi-Fi doesn't find your phone, check that your Wi-Fi network is set to Private in Windows Settings (Public blocks broadcast discovery).")
-                    .size(11.5)
-                    .color(TEXT_MUTED),
-            );
         });
-        ui.add_space(14.0);
 
-        // Bluetooth section (shows paired/connected phones immediately via Windows bthprops.cpl)
-        ui.label(RichText::new("Nearby via Bluetooth").size(15.0).strong().color(TEXT_PRIMARY));
-        ui.add_space(6.0);
-        if bt_devices.is_empty() {
-            card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(
-                    RichText::new("No Bluetooth devices detected yet. Turn on Bluetooth and click Scan Bluetooth.")
-                        .color(TEXT_MUTED),
-                );
-            });
-        } else {
-            for bt in &bt_devices {
-                card_frame(BG_CARD, if bt.is_phone { ACCENT } else { BORDER_SUBTLE }).show(ui, |ui| {
+        ui.add_space(16.0);
+
+        // Two-column layout for Bluetooth + Paired Devices
+        ui.columns(2, |cols| {
+            cols[0].label(RichText::new("Bluetooth Devices").size(16.0).strong().color(pal.text_primary));
+            cols[0].add_space(8.0);
+            if bt_devices.is_empty() {
+                squircle_card(pal.bg_card, pal.border, 16.0).show(&mut cols[0], |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&bt.name).size(14.0).strong().color(TEXT_PRIMARY));
-                                if bt.is_phone {
-                                    ui.label(RichText::new("Phone").size(11.0).color(ACCENT).strong());
-                                }
-                                let (st_label, st_col) = if bt.connected {
-                                    ("Connected", GREEN)
-                                } else if bt.paired {
-                                    ("Paired", AMBER)
-                                } else {
-                                    ("Nearby", TEXT_MUTED)
-                                };
-                                ui.label(RichText::new(st_label).size(11.5).color(st_col));
+                    ui.label(RichText::new("No Bluetooth devices found. Click Scan Bluetooth.").color(pal.text_muted));
+                });
+            } else {
+                for bt in &bt_devices {
+                    squircle_card(pal.bg_card, if bt.is_phone { pal.primary_container } else { pal.border }, 16.0).show(&mut cols[0], |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&bt.name).size(14.0).strong().color(pal.text_primary));
+                                    if bt.is_phone {
+                                        pill_badge(ui, "Phone", pal.nav_active_bg, pal.primary);
+                                    }
+                                });
+                                ui.label(RichText::new(&bt.address).size(11.5).monospace().color(pal.text_muted));
                             });
-                            ui.label(
-                                RichText::new(format!("Bluetooth • {}", bt.address))
-                                    .size(11.5)
-                                    .monospace()
-                                    .color(TEXT_MUTED),
-                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let (lbl, bg, fg) = if bt.connected {
+                                    ("Connected", pal.success_container, pal.success)
+                                } else if bt.paired {
+                                    ("Paired", pal.bg_card_high, pal.accent)
+                                } else {
+                                    ("Nearby", pal.bg_card_high, pal.text_muted)
+                                };
+                                pill_badge(ui, lbl, bg, fg);
+                            });
                         });
                     });
-                });
-                ui.add_space(6.0);
+                    cols[0].add_space(8.0);
+                }
             }
-        }
-        ui.add_space(14.0);
 
-        ui.label(RichText::new("Paired Ecosystem Devices").size(15.0).strong().color(TEXT_PRIMARY));
-        ui.add_space(6.0);
-        if paired.is_empty() {
-            card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(
-                    RichText::new("No paired devices yet. Open LiteLink on your Android phone and tap this PC to send a pairing request.")
-                        .color(TEXT_MUTED),
+            cols[1].label(RichText::new("Paired Ecosystem Devices").size(16.0).strong().color(pal.text_primary));
+            cols[1].add_space(8.0);
+            if paired.is_empty() {
+                squircle_card(pal.bg_card, pal.border, 16.0).show(&mut cols[1], |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(RichText::new("No paired devices yet. Scan the QR code above with your phone.").color(pal.text_muted));
+                });
+            } else {
+                let mut to_unpair = None;
+                for dev in paired {
+                    let is_online = online_ids.iter().any(|id| id == &dev.device_id);
+                    squircle_card(pal.bg_card, pal.border, 16.0).show(&mut cols[1], |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&dev.name).size(14.5).strong().color(pal.text_primary));
+                                    pill_badge(
+                                        ui,
+                                        if is_online { "Online" } else { "Offline" },
+                                        if is_online { pal.success_container } else { pal.bg_card_high },
+                                        if is_online { pal.success } else { pal.text_muted },
+                                    );
+                                });
+                                let sub = if dev.model.is_empty() { dev.platform.clone() } else { format!("{} • {}", dev.model, dev.platform) };
+                                ui.label(RichText::new(sub).size(12.0).color(pal.text_muted));
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.add(egui::Button::new(RichText::new("Unpair").size(12.0).color(pal.error)).fill(pal.bg_card_high).rounding(Rounding::same(8.0))).clicked() {
+                                    to_unpair = Some(dev.device_id.clone());
+                                }
+                            });
+                        });
+                    });
+                    cols[1].add_space(8.0);
+                }
+                if let Some(id) = to_unpair {
+                    self.state.remove_paired_device(&id);
+                }
+            }
+
+            cols[1].add_space(12.0);
+            cols[1].label(RichText::new("Nearby on Wi-Fi").size(15.0).strong().color(pal.text_primary));
+            cols[1].add_space(6.0);
+            if discovered.is_empty() {
+                cols[1].label(RichText::new("No UDP beacons heard yet.").size(12.5).color(pal.text_muted));
+            } else {
+                for dev in discovered {
+                    squircle_card(pal.bg_card, pal.border, 12.0).show(&mut cols[1], |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(RichText::new(&dev.name).strong().color(pal.text_primary));
+                        ui.label(RichText::new(format!("{} • {}:{}", dev.platform, dev.ip, dev.port)).size(12.0).monospace().color(pal.text_muted));
+                    });
+                    cols[1].add_space(6.0);
+                }
+            }
+            cols[1].add_space(8.0);
+            cols[1].horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.manual_ip_draft)
+                        .hint_text("Manual IP (e.g. 192.168.31.120)")
+                        .desired_width(190.0),
                 );
+                if secondary_btn(ui, pal, "Add").clicked() && !self.manual_ip_draft.trim().is_empty() {
+                    let ip = self.manual_ip_draft.trim().to_string();
+                    self.state.record_discovered(crate::state::DiscoveredDevice {
+                        device_id: format!("manual-{ip}"),
+                        name: format!("Phone ({ip})"),
+                        model: "Manual Wi-Fi".to_string(),
+                        platform: "android".to_string(),
+                        ip: ip.clone(),
+                        port,
+                        last_seen_unix: unix_now(),
+                    });
+                    self.state.push_activity(format!("Added manual device {ip}:{port}"));
+                    self.manual_ip_draft.clear();
+                }
             });
+        });
+    }
+
+    fn draw_notifications(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let notifs = self.state.with_lock(|d| d.notifications.iter().cloned().collect::<Vec<_>>());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Notifications").size(28.0).strong().color(pal.text_primary));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !notifs.is_empty() && secondary_btn(ui, pal, "Dismiss All").clicked() {
+                    self.state.dismiss_all_notifications();
+                }
+            });
+        });
+        ui.label(RichText::new("Mirrored live from your phone. Dismissing here also clears it on Android.").size(13.5).color(pal.text_muted));
+        ui.add_space(16.0);
+
+        if notifs.is_empty() {
+            squircle_card(pal.bg_card, pal.border, 16.0).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(RichText::new("All caught up — no active phone notifications.").color(pal.text_muted));
+            });
+            return;
+        }
+
+        for n in notifs {
+            squircle_card(pal.bg_card, pal.border, 16.0).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            pill_badge(ui, &n.app, pal.nav_active_bg, pal.primary);
+                            ui.label(RichText::new(relative_age(n.timestamp_unix)).size(11.5).color(pal.text_muted));
+                        });
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(&n.title).size(14.5).strong().color(pal.text_primary));
+                        ui.label(RichText::new(&n.body).size(13.0).color(pal.text_muted));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if secondary_btn(ui, pal, "Dismiss").clicked() {
+                            self.state.dismiss_notification(&n.id, true);
+                        }
+                        if secondary_btn(ui, pal, "Mute").clicked() {
+                            self.state.toggle_muted_app(&n.app);
+                            self.state.dismiss_notification(&n.id, false);
+                        }
+                    });
+                });
+            });
+            ui.add_space(10.0);
+        }
+    }
+
+    fn draw_files(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let cfg = self.state.config();
+        ui.label(RichText::new("Files & Sync").size(28.0).strong().color(pal.text_primary));
+        ui.label(RichText::new("Fast 64 KB disk-to-network streaming — flat RAM even for multi-GB videos.").size(13.5).color(pal.text_muted));
+        ui.add_space(16.0);
+
+        squircle_card(pal.bg_card, pal.border, 20.0).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if primary_btn(ui, pal, "Send File to Phone").clicked() {
+                    if let Some(paths) = rfd::FileDialog::new().pick_files() {
+                        for p in paths {
+                            let _ = self.state.offer_file(p, true);
+                        }
+                    }
+                }
+                if secondary_btn(ui, pal, "Open Outbox").clicked() {
+                    let _ = open::that(&cfg.outbox_dir);
+                }
+                if secondary_btn(ui, pal, "Open Downloads").clicked() {
+                    let _ = open::that(&cfg.download_dir);
+                }
+            });
+            ui.add_space(8.0);
+            ui.label(RichText::new(format!("Drop files into {} or drag directly onto this window.", cfg.outbox_dir)).size(12.0).color(pal.text_muted));
+        });
+
+        ui.add_space(16.0);
+        ui.label(RichText::new("Outgoing Queue").size(16.0).strong().color(pal.text_primary));
+        ui.add_space(8.0);
+        let offered = self.state.offered_files_list();
+        if offered.is_empty() {
+            ui.label(RichText::new("No outgoing files right now.").color(pal.text_muted));
         } else {
-            let mut to_unpair = None;
-            for dev in paired {
-                let is_online = online_ids.iter().any(|id| id == &dev.device_id);
-                card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
+            let mut remove_id = None;
+            for f in offered {
+                squircle_card(pal.bg_card, pal.border, 14.0).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&dev.name).size(14.5).strong().color(TEXT_PRIMARY));
-                                ui.label(
-                                    RichText::new(if is_online { "Connected" } else { "Offline" })
-                                        .size(12.0)
-                                        .color(if is_online { GREEN } else { TEXT_MUTED }),
-                                );
-                            });
-                            let sub = if dev.model.is_empty() {
-                                dev.platform.clone()
-                            } else {
-                                format!("{} • {}", dev.model, dev.platform)
-                            };
-                            ui.label(RichText::new(sub).size(12.0).color(TEXT_MUTED));
-                        });
+                        ui.label(RichText::new(&f.name).strong().color(pal.text_primary));
+                        ui.label(RichText::new(format_bytes(f.size)).size(12.0).color(pal.text_muted));
+                        if f.auto_send {
+                            pill_badge(ui, "Auto", pal.nav_active_bg, pal.primary);
+                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button(RichText::new("Unpair").color(RED)).clicked() {
-                                to_unpair = Some(dev.device_id.clone());
+                            if secondary_btn(ui, pal, "Remove").clicked() {
+                                remove_id = Some(f.id.clone());
                             }
                         });
                     });
                 });
                 ui.add_space(6.0);
             }
-            if let Some(id) = to_unpair {
-                self.state.remove_paired_device(&id);
+            if let Some(id) = remove_id {
+                self.state.remove_offered_file(&id);
             }
         }
 
         ui.add_space(16.0);
-        ui.label(RichText::new("Nearby on Wi-Fi").size(15.0).strong().color(TEXT_PRIMARY));
-        ui.add_space(6.0);
-        if discovered.is_empty() {
-            ui.label(
-                RichText::new("Scanning local network via UDP port 47891 (both 255.255.255.255 and subnet broadcast)…")
-                    .size(12.5)
-                    .color(TEXT_MUTED),
-            );
+        ui.label(RichText::new("Received from Phone").size(16.0).strong().color(pal.text_primary));
+        ui.add_space(8.0);
+        let received = self.state.with_lock(|d| d.received_files.iter().cloned().collect::<Vec<_>>());
+        if received.is_empty() {
+            ui.label(RichText::new("No received files yet.").color(pal.text_muted));
         } else {
-            for dev in discovered {
-                card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
+            for f in received {
+                squircle_card(pal.bg_card, pal.border, 14.0).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&dev.name).strong().color(TEXT_PRIMARY));
-                        ui.label(
-                            RichText::new(format!("{} • {}:{}", dev.platform, dev.ip, dev.port))
-                                .size(12.0)
-                                .color(TEXT_MUTED),
-                        );
+                        ui.label(RichText::new(&f.name).strong().color(pal.text_primary));
+                        ui.label(RichText::new(format_bytes(f.size)).size(12.0).color(pal.text_muted));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if secondary_btn(ui, pal, "Open").clicked() {
+                                let _ = open::that(&f.saved_path);
+                            }
+                        });
                     });
                 });
                 ui.add_space(6.0);
             }
         }
-
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Manual IP:").size(12.5).color(TEXT_MUTED));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.manual_ip_draft)
-                    .hint_text("e.g. 192.168.31.120")
-                    .desired_width(160.0),
-            );
-            if ui.button("Add Device").clicked() && !self.manual_ip_draft.trim().is_empty() {
-                let ip = self.manual_ip_draft.trim().to_string();
-                self.state.record_discovered(crate::state::DiscoveredDevice {
-                    device_id: format!("manual-{ip}"),
-                    name: format!("Phone ({ip})"),
-                    model: "Manual Wi-Fi".to_string(),
-                    platform: "android".to_string(),
-                    ip: ip.clone(),
-                    port,
-                    last_seen_unix: unix_now(),
-                });
-                self.state.push_activity(format!("Added manual device {ip}:{port}"));
-                self.manual_ip_draft.clear();
-            }
-        });
     }
 
-    fn draw_settings(&mut self, ui: &mut egui::Ui) {
-        let mut cfg = self.state.config();
-        ui.label(RichText::new("Settings").size(22.0).strong().color(TEXT_PRIMARY));
+    fn draw_clipboard(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let auto_sync = self.state.config().auto_sync_clipboard;
+        ui.label(RichText::new("Clipboard").size(28.0).strong().color(pal.text_primary));
+        ui.label(RichText::new("Synced automatically between your phone and PC.").size(13.5).color(pal.text_muted));
         ui.add_space(14.0);
 
-        card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let mut toggle = auto_sync;
+            if ui.checkbox(&mut toggle, "Auto-sync clipboard").changed() {
+                self.state.set_auto_sync_clipboard(toggle);
+            }
+            ui.add_space(12.0);
+            ui.add(egui::TextEdit::singleline(&mut self.clipboard_filter).hint_text("Search history…").desired_width(220.0));
+            if secondary_btn(ui, pal, "Clear").clicked() {
+                self.state.with_lock(|d| d.clipboard_history.clear());
+            }
+        });
+        ui.add_space(14.0);
+
+        let filter = self.clipboard_filter.to_ascii_lowercase();
+        let history = self.state.with_lock(|d| d.clipboard_history.iter().cloned().collect::<Vec<_>>());
+        if history.is_empty() {
+            squircle_card(pal.bg_card, pal.border, 16.0).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(RichText::new("Copy text on either device to see it appear here.").color(pal.text_muted));
+            });
+            return;
+        }
+        for entry in history {
+            if !filter.is_empty() && !entry.text.to_ascii_lowercase().contains(&filter) {
+                continue;
+            }
+            squircle_card(pal.bg_card, pal.border, 14.0).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    pill_badge(ui, &entry.source, pal.nav_active_bg, pal.primary);
+                    ui.label(RichText::new(relative_age(entry.timestamp_unix)).size(11.5).color(pal.text_muted));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if secondary_btn(ui, pal, "Copy").clicked() {
+                            let _ = write_system_clipboard(&entry.text);
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                let preview = if entry.text.chars().count() > 280 {
+                    let s: String = entry.text.chars().take(280).collect();
+                    format!("{s}…")
+                } else {
+                    entry.text.clone()
+                };
+                ui.label(RichText::new(preview).color(pal.text_primary));
+            });
+            ui.add_space(8.0);
+        }
+    }
+
+    fn draw_settings(&mut self, ui: &mut egui::Ui, pal: Palette, ctx: &egui::Context) {
+        let mut cfg = self.state.config();
+        ui.label(RichText::new("Settings").size(28.0).strong().color(pal.text_primary));
+        ui.add_space(16.0);
+
+        squircle_card(pal.bg_card, pal.border, 18.0).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new("PC Identity").size(14.0).strong().color(TEXT_PRIMARY));
-            ui.add_space(6.0);
+            ui.label(RichText::new("Appearance").size(15.0).strong().color(pal.text_primary));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("Dark Theme").color(if self.is_dark { pal.on_primary_container } else { pal.text_primary }))
+                            .fill(if self.is_dark { pal.primary_container } else { pal.bg_card_high })
+                            .rounding(Rounding::same(10.0)),
+                    )
+                    .clicked()
+                {
+                    self.set_theme(ctx, true);
+                }
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("Light Theme").color(if !self.is_dark { pal.on_primary_container } else { pal.text_primary }))
+                            .fill(if !self.is_dark { pal.primary_container } else { pal.bg_card_high })
+                            .rounding(Rounding::same(10.0)),
+                    )
+                    .clicked()
+                {
+                    self.set_theme(ctx, false);
+                }
+            });
+        });
+        ui.add_space(12.0);
+
+        squircle_card(pal.bg_card, pal.border, 18.0).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new("PC Identity").size(15.0).strong().color(pal.text_primary));
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label("Device name:");
                 ui.text_edit_singleline(&mut self.device_name_draft);
-                if ui.button("Save").clicked() && !self.device_name_draft.trim().is_empty() {
+                if primary_btn(ui, pal, "Save").clicked() && !self.device_name_draft.trim().is_empty() {
                     let new_name = self.device_name_draft.trim().to_string();
                     self.state.update_config(|c| c.device_name = new_name);
+                    self.refresh_qr_if_needed();
                     self.state.push_activity("Updated PC device name");
                 }
             });
+            ui.add_space(6.0);
             ui.label(
-                RichText::new(format!("Service port: {}  •  Discovery UDP: {}", cfg.port, litelink_core::DISCOVERY_PORT))
+                RichText::new(format!("LAN Endpoint: {}:{}  •  Discovery UDP: {}", self.state.lan_ip(), cfg.port, litelink_core::DISCOVERY_PORT))
                     .size(12.0)
-                    .color(TEXT_MUTED),
+                    .monospace()
+                    .color(pal.text_muted),
             );
         });
-
         ui.add_space(12.0);
-        card_frame(BG_CARD, BORDER_SUBTLE).show(ui, |ui| {
+
+        squircle_card(pal.bg_card, pal.border, 18.0).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new("Sync & Behavior").size(14.0).strong().color(TEXT_PRIMARY));
-            ui.add_space(6.0);
+            ui.label(RichText::new("Sync & Behavior").size(15.0).strong().color(pal.text_primary));
+            ui.add_space(8.0);
 
             if ui.checkbox(&mut cfg.auto_sync_clipboard, "Automatically sync clipboard").changed() {
                 self.state.set_auto_sync_clipboard(cfg.auto_sync_clipboard);
@@ -1026,29 +1178,109 @@ impl LiteLinkApp {
             }
         });
     }
+
+    fn draw_qr(&self, ui: &mut egui::Ui, target_px: f32) {
+        if self.cached_qr_size == 0 {
+            ui.label("QR unavailable");
+            return;
+        }
+        let quiet = 3usize;
+        let total = self.cached_qr_size + quiet * 2;
+        let cell = (target_px / total as f32).max(2.0);
+        let side = cell * total as f32;
+
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(rect, Rounding::same(16.0), Color32::WHITE);
+        painter.rect_stroke(rect, Rounding::same(16.0), Stroke::new(1.0_f32, Color32::from_gray(220)));
+
+        for y in 0..self.cached_qr_size {
+            for x in 0..self.cached_qr_size {
+                if self.cached_qr_modules[y * self.cached_qr_size + x] {
+                    let min = pos2(rect.left() + (x + quiet) as f32 * cell, rect.top() + (y + quiet) as f32 * cell);
+                    painter.rect_filled(Rect::from_min_size(min, Vec2::splat(cell)), 0.0, Color32::from_rgb(0x11, 0x13, 0x1A));
+                }
+            }
+        }
+    }
 }
 
-fn card_frame(fill: Color32, stroke: Color32) -> Frame {
+fn draw_nav_icon(ui: &mut egui::Ui, tab: NavTab, color: Color32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+    let p = ui.painter();
+    let s = Stroke::new(1.6_f32, color);
+    let c = r.center();
+    match tab {
+        NavTab::Home => {
+            p.line_segment([pos2(c.x, r.top() + 2.0), pos2(r.left() + 2.0, c.y)], s);
+            p.line_segment([pos2(c.x, r.top() + 2.0), pos2(r.right() - 2.0, c.y)], s);
+            p.rect_stroke(Rect::from_min_max(pos2(r.left() + 4.0, c.y), pos2(r.right() - 4.0, r.bottom() - 2.0)), 1.0, s);
+        }
+        NavTab::Notifications => {
+            p.circle_stroke(pos2(c.x, c.y - 1.0), 4.5, s);
+            p.line_segment([pos2(r.left() + 3.0, c.y + 4.0), pos2(r.right() - 3.0, c.y + 4.0)], s);
+            p.circle_filled(pos2(c.x, r.bottom() - 2.0), 1.3, color);
+        }
+        NavTab::Files => {
+            p.rect_stroke(Rect::from_min_max(pos2(r.left() + 2.0, r.top() + 4.0), pos2(r.right() - 2.0, r.bottom() - 2.0)), 2.0, s);
+            p.line_segment([pos2(r.left() + 2.0, r.top() + 4.0), pos2(c.x, r.top() + 4.0)], s);
+        }
+        NavTab::Clipboard => {
+            p.rect_stroke(Rect::from_min_max(pos2(r.left() + 3.0, r.top() + 3.5), pos2(r.right() - 3.0, r.bottom() - 1.5)), 2.0, s);
+            p.rect_filled(Rect::from_center_size(pos2(c.x, r.top() + 3.5), Vec2::new(6.0, 2.5)), 1.0, color);
+        }
+        NavTab::Devices => {
+            p.rect_stroke(Rect::from_min_max(pos2(r.left() + 1.5, r.top() + 3.0), pos2(r.right() - 4.5, r.bottom() - 4.5)), 1.5, s);
+            p.rect_filled(Rect::from_min_max(pos2(r.right() - 6.0, c.y - 1.0), pos2(r.right() - 1.0, r.bottom() - 1.0)), 1.5, color);
+        }
+        NavTab::Settings => {
+            p.circle_stroke(c, 4.5, s);
+            p.circle_filled(c, 1.8, color);
+        }
+    }
+}
+
+fn squircle_card(fill: Color32, stroke: Color32, radius: f32) -> Frame {
     Frame::none()
         .fill(fill)
-        .rounding(Rounding::same(12.0))
+        .rounding(Rounding::same(radius))
         .stroke(Stroke::new(1.0_f32, stroke))
-        .inner_margin(Margin::same(16.0))
+        .inner_margin(Margin::same(18.0))
 }
 
-fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+fn pill_badge(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
+    Frame::none()
+        .fill(bg)
+        .rounding(Rounding::same(99.0))
+        .inner_margin(Margin::symmetric(9.0, 3.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(11.0).strong().color(fg));
+        });
+}
+
+fn primary_btn(ui: &mut egui::Ui, pal: Palette, label: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(RichText::new(label).color(Color32::WHITE).strong())
-            .fill(ACCENT)
-            .rounding(Rounding::same(8.0))
-            .min_size(Vec2::new(0.0, 30.0)),
+        egui::Button::new(RichText::new(label).color(pal.on_primary_container).strong().size(13.0))
+            .fill(pal.primary_container)
+            .rounding(Rounding::same(12.0))
+            .min_size(Vec2::new(0.0, 34.0)),
+    )
+}
+
+fn secondary_btn(ui: &mut egui::Ui, pal: Palette, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).color(pal.text_primary).size(12.5))
+            .fill(pal.bg_card_high)
+            .stroke(Stroke::new(1.0_f32, pal.border))
+            .rounding(Rounding::same(12.0))
+            .min_size(Vec2::new(0.0, 32.0)),
     )
 }
 
 fn relative_age(ts: u64) -> String {
     let diff = unix_now().saturating_sub(ts);
     if diff < 10 {
-        "just now".to_string()
+        "Just now".to_string()
     } else if diff < 60 {
         format!("{diff}s ago")
     } else if diff < 3600 {
@@ -1058,27 +1290,27 @@ fn relative_age(ts: u64) -> String {
     }
 }
 
-fn apply_ecosystem_theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.window_fill = BG_CANVAS;
-    visuals.panel_fill = BG_CANVAS;
-    visuals.faint_bg_color = BG_CARD;
-    visuals.widgets.noninteractive.bg_fill = BG_CARD;
-    visuals.widgets.inactive.bg_fill = BG_CARD_ALT;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.widgets.inactive.rounding = Rounding::same(8.0);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(35, 45, 68);
-    visuals.widgets.hovered.rounding = Rounding::same(8.0);
-    visuals.widgets.active.bg_fill = ACCENT_SOFT;
-    visuals.selection.bg_fill = ACCENT_SOFT;
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+fn apply_theme(ctx: &egui::Context, pal: Palette) {
+    let mut visuals = if pal.is_dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    visuals.window_fill = pal.bg_canvas;
+    visuals.panel_fill = pal.bg_canvas;
+    visuals.faint_bg_color = pal.bg_card;
+    visuals.override_text_color = Some(pal.text_primary);
+    visuals.widgets.noninteractive.bg_fill = pal.bg_card;
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
+    visuals.widgets.inactive.bg_fill = pal.bg_card_high;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.border);
+    visuals.widgets.inactive.rounding = Rounding::same(10.0);
+    visuals.widgets.hovered.bg_fill = pal.nav_active_bg;
+    visuals.widgets.hovered.rounding = Rounding::same(10.0);
+    visuals.widgets.active.bg_fill = pal.nav_active_bg;
+    visuals.selection.bg_fill = pal.nav_active_bg;
+    visuals.selection.stroke = Stroke::new(1.0_f32, pal.primary);
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-    style.text_styles.insert(
-        egui::TextStyle::Body,
-        FontId::proportional(13.5),
-    );
+    style.spacing.button_padding = Vec2::new(12.0, 6.0);
+    style.text_styles.insert(egui::TextStyle::Body, FontId::proportional(13.5));
     ctx.set_style(style);
 }

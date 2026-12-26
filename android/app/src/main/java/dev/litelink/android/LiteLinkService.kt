@@ -17,6 +17,7 @@ import android.os.Environment
 import android.os.IBinder
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.provider.Settings
 import android.view.KeyEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,10 +36,14 @@ import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
 
 class LiteLinkService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val http = OkHttpClient()
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
+        .build()
     private var ws: WebSocket? = null
 
     companion object {
@@ -48,12 +53,31 @@ class LiteLinkService : Service() {
         private val _connected = MutableStateFlow(false)
         val connected: StateFlow<Boolean> = _connected
 
+        private val _lastError = MutableStateFlow<String?>(null)
+        val lastError: StateFlow<String?> = _lastError
+
+        private val _recentEvents = MutableStateFlow<List<String>>(emptyList())
+        val recentEvents: StateFlow<List<String>> = _recentEvents
+
         @Volatile
         var activeInstance: LiteLinkService? = null
 
         fun start(ctx: Context) {
-            val intent = Intent(ctx, LiteLinkService::class.java)
-            ctx.startForegroundService(intent)
+            runCatching {
+                val intent = Intent(ctx, LiteLinkService::class.java)
+                ctx.startForegroundService(intent)
+            }
+        }
+
+        fun hasNotificationAccess(ctx: Context): Boolean {
+            val enabled = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners")
+                ?: return false
+            return enabled.contains(ctx.packageName)
+        }
+
+        fun logEvent(msg: String) {
+            val next = (listOf(msg) + _recentEvents.value).take(12)
+            _recentEvents.value = next
         }
     }
 
@@ -61,7 +85,7 @@ class LiteLinkService : Service() {
         super.onCreate()
         activeInstance = this
         ensureChannel()
-        startForeground(NOTIF_ID, buildStatusNotification("Connecting to your PC…"))
+        startForeground(NOTIF_ID, buildStatusNotification("Ready — searching for your PC"))
 
         scope.launch { DiscoveryClient.broadcastLoop(applicationContext) }
         scope.launch { connectLoop() }
@@ -78,65 +102,83 @@ class LiteLinkService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    fun reconnectNow() {
+        ws?.cancel()
+        ws = null
+        _connected.value = false
+        _lastError.value = null
+        scope.launch { connectOnce() }
+    }
+
     fun sendJson(obj: JSONObject) {
         ws?.send(obj.toString())
     }
 
-    fun pushClipboardNow() {
-        val cm = getSystemService(ClipboardManager::class.java) ?: return
-        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: return
-        if (text.isNotEmpty()) {
-            sendJson(JSONObject().apply {
-                put("type", "clipboard_set")
-                put("text", text)
-            })
-        }
+    fun pushClipboardNow(): Boolean {
+        val cm = getSystemService(ClipboardManager::class.java) ?: return false
+        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: return false
+        if (text.isEmpty()) return false
+        sendJson(JSONObject().apply {
+            put("type", "clipboard_set")
+            put("text", text)
+        })
+        logEvent("Sent clipboard (${text.take(28)}${if (text.length > 28) "…" else ""})")
+        return true
     }
 
     private suspend fun connectLoop() {
         while (scope.isActive) {
-            val pc = Prefs.loadPairedPc(this)
-            if (pc == null) {
-                _connected.value = false
-                delay(3000)
-                continue
+            if (!_connected.value && ws == null) {
+                connectOnce()
             }
-            if (!_connected.value) {
-                val req = Request.Builder()
-                    .url("ws://${pc.ip}:${pc.port}/ws?token=${pc.token}")
-                    .build()
-                ws = http.newWebSocket(req, object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        _connected.value = true
-                        updateStatus("Synced with ${pc.name}")
-                        sendJson(JSONObject().apply {
-                            put("type", "device_info")
-                            put("name", Prefs.deviceName(this@LiteLinkService))
-                            put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
-                            put("platform", "android")
-                        })
-                        sendTelemetryOnce()
-                    }
-
-                    override fun onMessage(webSocket: WebSocket, text: String) {
-                        handleServerMessage(pc, text)
-                    }
-
-                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        _connected.value = false
-                        updateStatus("Reconnecting to ${pc.name}…")
-                    }
-
-                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                        _connected.value = false
-                        if (response?.code == 401) {
-                            Prefs.clearPairedPc(this@LiteLinkService)
-                        }
-                    }
-                })
-            }
-            delay(5000)
+            delay(4000)
         }
+    }
+
+    private fun connectOnce() {
+        val pc = Prefs.loadPairedPc(this) ?: run {
+            _connected.value = false
+            return
+        }
+        val req = Request.Builder()
+            .url("ws://${pc.ip}:${pc.port}/ws?token=${pc.token}")
+            .build()
+        ws = http.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                _connected.value = true
+                _lastError.value = null
+                updateStatus("Synced with ${pc.name}")
+                logEvent("Connected to ${pc.name}")
+                sendJson(JSONObject().apply {
+                    put("type", "device_info")
+                    put("name", Prefs.deviceName(this@LiteLinkService))
+                    put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
+                    put("platform", "android")
+                })
+                sendTelemetryOnce()
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                handleServerMessage(pc, text)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                _connected.value = false
+                ws = null
+                updateStatus("Reconnecting to ${pc.name}…")
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                _connected.value = false
+                ws = null
+                if (response?.code == 401) {
+                    Prefs.clearPairedPc(this@LiteLinkService)
+                    _lastError.value = "Pairing was revoked on PC. Please pair again."
+                } else {
+                    _lastError.value = "Cannot reach ${pc.ip}:${pc.port} — check same Wi-Fi & Private network"
+                }
+            }
+        })
     }
 
     private fun handleServerMessage(pc: PairedPc, raw: String) {
@@ -147,24 +189,32 @@ class LiteLinkService : Service() {
                     val text = msg.optString("text")
                     val cm = getSystemService(ClipboardManager::class.java)
                     cm?.setPrimaryClip(ClipData.newPlainText("LiteLink", text))
+                    logEvent("Clipboard from PC: ${text.take(28)}")
                 }
             }
             "file_offered" -> {
                 val file = msg.optJSONObject("file") ?: return
                 if (file.optBoolean("auto_send", false)) {
-                    scope.launch { downloadFile(pc, file.optString("id"), file.optString("name")) }
+                    val name = file.optString("name")
+                    logEvent("Receiving $name…")
+                    scope.launch { downloadFile(pc, file.optString("id"), name) }
                 }
             }
             "dismiss_notification" -> {
                 NotificationMirrorService.instance?.cancelNotification(msg.optString("id"))
             }
-            "ring_phone" -> triggerRing()
+            "ring_phone" -> {
+                logEvent("Ring triggered by PC")
+                triggerRing()
+            }
             "media_command" -> handleMediaCommand(msg.optString("action"))
             "request_clipboard_push" -> pushClipboardNow()
             "unpaired" -> {
                 Prefs.clearPairedPc(this)
                 ws?.close(1000, "Unpaired")
+                ws = null
                 _connected.value = false
+                logEvent("Unpaired by PC")
             }
         }
     }
@@ -185,6 +235,7 @@ class LiteLinkService : Service() {
                 resp.body?.byteStream()?.use { input ->
                     FileOutputStream(dest).use { out -> input.copyTo(out, 64 * 1024) }
                 }
+                logEvent("Saved $name to Downloads/LiteLink")
             }
         }
     }

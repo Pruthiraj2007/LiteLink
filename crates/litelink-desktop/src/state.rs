@@ -275,6 +275,66 @@ impl AppState {
         pending
     }
 
+    pub fn rotate_qr_token(&self) {
+        self.update_config(|c| {
+            c.qr_pair_token = generate_token();
+        });
+        self.push_activity("Refreshed QR pairing code");
+    }
+
+    pub fn qr_pairing_payload(&self) -> String {
+        let lan_ip = self.lan_ip();
+        let cfg = self.config();
+        let encoded_name = cfg
+            .device_name
+            .replace(' ', "%20")
+            .replace('&', "%26")
+            .replace('=', "%3D");
+        format!(
+            "litelink://pair?ip={}&port={}&token={}&name={}&id={}",
+            lan_ip, cfg.port, cfg.qr_pair_token, encoded_name, cfg.device_id
+        )
+    }
+
+    /// Pair a device immediately using a valid rotatable QR code token.
+    pub fn pair_with_qr_token(
+        &self,
+        candidate_qr_token: &str,
+        device_id: String,
+        device_name: String,
+        model: String,
+        platform: String,
+    ) -> Option<PairedDevice> {
+        let mut paired_out = None;
+        self.with_lock(|d| {
+            if !constant_time_eq(candidate_qr_token.trim(), &d.config.qr_pair_token) {
+                return;
+            }
+            let token = generate_token();
+            let now = unix_now();
+            let paired = PairedDevice {
+                device_id: device_id.chars().take(64).collect(),
+                name: device_name.chars().take(48).collect(),
+                model: model.chars().take(48).collect(),
+                platform: platform.chars().take(24).collect(),
+                token,
+                paired_unix: now,
+                last_seen_unix: now,
+                muted_apps: Vec::new(),
+            };
+            d.config
+                .paired_devices
+                .retain(|x| x.device_id != paired.device_id);
+            d.config.paired_devices.push(paired.clone());
+            let _ = save_config_to(&d.config_path, &d.config);
+            paired_out = Some(paired);
+        });
+        if let Some(ref dev) = paired_out {
+            self.push_activity(format!("Paired with {} via QR code", dev.name));
+        }
+        paired_out
+    }
+
     pub fn approve_pairing(&self, request_id: &str) -> Option<PairedDevice> {
         let mut paired_out = None;
         self.with_lock(|d| {
@@ -382,6 +442,7 @@ impl AppState {
         });
     }
 
+    #[allow(dead_code)]
     pub fn bluetooth_devices(&self) -> Vec<BluetoothDeviceInfo> {
         self.with_lock(|d| d.bluetooth_devices.clone())
     }

@@ -14,7 +14,8 @@ use futures_util::{SinkExt, StreamExt};
 use litelink_core::config::PairedDevice;
 use litelink_core::protocol::{
     ClientMessage, DeviceTelemetry, MediaState, PairInitRequest, PairInitResponse,
-    PairStatusResponse, PhoneNotification, ReceivedFileInfo, ServerMessage, StatusResponse,
+    PairStatusResponse, PhoneNotification, QrPairRequest, QrPairResponse, ReceivedFileInfo,
+    ServerMessage, StatusResponse,
 };
 use litelink_core::security::unique_destination_path;
 use litelink_core::{MAX_CLIPBOARD_BYTES, PROTOCOL_VERSION, STREAM_BUFFER_BYTES};
@@ -31,6 +32,8 @@ pub async fn run_server(state: AppState) -> Result<()> {
 
     let app = Router::new()
         .route("/", get(root_info_handler))
+        .route("/api/info", get(root_info_handler))
+        .route("/api/pair/qr", post(pair_qr_handler))
         .route("/api/pair/request", post(pair_request_handler))
         .route("/api/pair/status/:request_id", get(pair_status_handler))
         .route("/api/status", get(status_handler))
@@ -57,12 +60,57 @@ pub async fn run_server(state: AppState) -> Result<()> {
 async fn root_info_handler(State(state): State<AppState>) -> Json<serde_json::Value> {
     let cfg = state.config();
     Json(serde_json::json!({
-        "service": "LiteLink",
+        "service": "litelink",
         "device_name": cfg.device_name,
         "device_id": cfg.device_id,
+        "port": cfg.port,
         "protocol_version": PROTOCOL_VERSION,
         "mode": "native-ecosystem"
     }))
+}
+
+/// Instant one-tap pairing when the phone scans the PC's QR code.
+async fn pair_qr_handler(
+    State(state): State<AppState>,
+    Json(req): Json<QrPairRequest>,
+) -> Response {
+    if req.device_id.trim().is_empty() || req.device_name.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Missing device details" })),
+        )
+            .into_response();
+    }
+    let Some(paired) = state.pair_with_qr_token(
+        &req.qr_token,
+        req.device_id.trim().to_string(),
+        req.device_name.trim().to_string(),
+        req.model.trim().to_string(),
+        req.platform.trim().to_string(),
+    ) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "error": "QR code expired or invalid — click Refresh QR on PC" })),
+        )
+            .into_response();
+    };
+
+    let cfg = state.config();
+    if cfg.show_toast_notifications {
+        show_windows_toast(
+            &format!("Paired with {}", paired.name),
+            "Your phone is now connected to LiteLink.",
+        );
+    }
+
+    Json(QrPairResponse {
+        ok: true,
+        token: paired.token,
+        pc_name: cfg.device_name,
+        pc_device_id: cfg.device_id,
+        protocol_version: PROTOCOL_VERSION,
+    })
+    .into_response()
 }
 
 /// Phone initiates one-time pairing. No QR scanning required — PC pops an approval card

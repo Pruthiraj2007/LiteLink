@@ -183,6 +183,27 @@ pub struct PairInitResponse {
     pub pc_device_id: String,
 }
 
+/// Instant QR pairing request sent after the phone scans the PC's QR code.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QrPairRequest {
+    pub qr_token: String,
+    pub device_id: String,
+    pub device_name: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default = "default_platform")]
+    pub platform: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QrPairResponse {
+    pub ok: bool,
+    pub token: String,
+    pub pc_name: String,
+    pub pc_device_id: String,
+    pub protocol_version: u32,
+}
+
 /// Polling response so the phone receives its persistent token once approved on PC.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]

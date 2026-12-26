@@ -1,21 +1,40 @@
 package dev.litelink.android
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -23,8 +42,20 @@ import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
+import okio.source
 import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+private enum class AppTab(val label: String, val icon: ImageVector) {
+    Home("Home", Icons.Rounded.Home),
+    Connect("Connect", Icons.Rounded.QrCodeScanner),
+    Files("Files", Icons.Rounded.FolderOpen),
+    Settings("Settings", Icons.Rounded.Settings)
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -32,130 +63,398 @@ class MainActivity : ComponentActivity() {
         LiteLinkService.start(this)
 
         setContent {
-            val scope = rememberCoroutineScope()
-            val discovered by DiscoveryClient.pcs.collectAsState()
-            val connected by LiteLinkService.connected.collectAsState()
+            var darkTheme by remember { mutableStateOf(Prefs.isDarkTheme(this)) }
+            var currentTab by remember { mutableStateOf(if (Prefs.loadPairedPc(this) != null) AppTab.Home else AppTab.Connect) }
             var paired by remember { mutableStateOf(Prefs.loadPairedPc(this)) }
             var pendingCode by remember { mutableStateOf<String?>(null) }
             var pairMessage by remember { mutableStateOf("") }
+            var manualIp by remember { mutableStateOf("") }
+            var manualPort by remember { mutableStateOf("47890") }
+            var statusBanner by remember { mutableStateOf<String?>(null) }
 
-            LaunchedEffect(Unit) { DiscoveryClient.listenLoop() }
+            val scope = rememberCoroutineScope()
+            val discovered by DiscoveryClient.pcs.collectAsState()
+            val btDevices by DiscoveryClient.btDevices.collectAsState()
+            val isScanning by DiscoveryClient.isScanning.collectAsState()
+            val scanStatus by DiscoveryClient.scanStatus.collectAsState()
+            val connected by LiteLinkService.connected.collectAsState()
+            val lastError by LiteLinkService.lastError.collectAsState()
+            val recentEvents by LiteLinkService.recentEvents.collectAsState()
 
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = Color(0xFF0C1018)
+            val http = remember {
+                OkHttpClient.Builder()
+                    .connectTimeout(6, TimeUnit.SECONDS)
+                    .readTimeout(10, TimeUnit.SECONDS)
+                    .build()
+            }
+
+            // Runtime permission launcher for notifications & Bluetooth
+            val permsLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestMultiplePermissions()
             ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Text("LiteLink", color = Color(0xFFEEF2FA), fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        if (connected) "Connected to ${paired?.name}" else "Ecosystem Companion",
-                        color = if (connected) Color(0xFF2ECC71) else Color(0xFF8E9CB6),
-                        fontSize = 13.sp
-                    )
-                    Spacer(Modifier.height(18.dp))
+                DiscoveryClient.refreshBluetooth(this)
+            }
 
-                    if (paired != null) {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF151B28)),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
+            // QR Scanner launcher
+            val qrLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+                val raw = result.contents ?: return@rememberLauncherForActivityResult
+                scope.launch {
+                    statusBanner = "Connecting via QR code…"
+                    val outcome = pairFromQrUri(http, raw)
+                    outcome.onSuccess { newPc ->
+                        Prefs.savePairedPc(this@MainActivity, newPc)
+                        paired = newPc
+                        pendingCode = null
+                        statusBanner = null
+                        LiteLinkService.start(this@MainActivity)
+                        LiteLinkService.activeInstance?.reconnectNow()
+                        currentTab = AppTab.Home
+                        Toast.makeText(this@MainActivity, "Connected to ${newPc.name}!", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        statusBanner = err.message ?: "Invalid LiteLink QR code"
+                    }
+                }
+            }
+
+            // Camera permission launcher for QR scan
+            val cameraLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                if (granted) {
+                    launchQrScanner(qrLauncher)
+                } else {
+                    statusBanner = "Camera permission is required to scan the PC QR code."
+                }
+            }
+
+            // Native file picker to send files to PC
+            val filePicker = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                val pc = paired
+                if (uri != null && pc != null) {
+                    scope.launch {
+                        val name = resolveFileName(uri) ?: "file"
+                        statusBanner = "Sending $name…"
+                        val ok = uploadFile(http, pc, uri, name)
+                        statusBanner = if (ok) "Sent $name to ${pc.name}!" else "Failed to send $name"
+                        if (ok) LiteLinkService.logEvent("Sent file: $name")
+                    }
+                }
+            }
+
+            // Start discovery & ask permissions once on launch
+            LaunchedEffect(Unit) {
+                val needed = mutableListOf<String>()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                        needed.add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                        needed.add(Manifest.permission.BLUETOOTH_CONNECT)
+                    }
+                    if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
+                        needed.add(Manifest.permission.BLUETOOTH_SCAN)
+                    }
+                }
+                if (needed.isNotEmpty()) permsLauncher.launch(needed.toTypedArray())
+                DiscoveryClient.refreshBluetooth(this@MainActivity)
+                DiscoveryClient.listenLoop(this@MainActivity)
+            }
+
+            LiteLinkTheme(darkTheme = darkTheme) {
+                val cs = MaterialTheme.colorScheme
+                val successColor = if (darkTheme) LiteLinkColors.SuccessDark else LiteLinkColors.SuccessLight
+                val successBg = if (darkTheme) LiteLinkColors.SuccessContainerDark else LiteLinkColors.SuccessContainerLight
+
+                Scaffold(
+                    containerColor = cs.background,
+                    topBar = {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column(Modifier.padding(16.dp)) {
-                                Text(paired!!.name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    if (connected) "Synced in background" else "Waiting for PC on Wi-Fi…",
-                                    color = Color(0xFF8E9CB6),
-                                    fontSize = 13.sp
-                                )
-                                Spacer(Modifier.height(12.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = { LiteLinkService.activeInstance?.pushClipboardNow() }) {
-                                        Text("Push Clipboard")
-                                    }
-                                    OutlinedButton(onClick = {
-                                        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                                    }) {
-                                        Text("Notification Access")
-                                    }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(cs.primary),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Sync,
+                                        contentDescription = null,
+                                        tint = cs.onPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
-                                Spacer(Modifier.height(8.dp))
-                                TextButton(onClick = {
-                                    Prefs.clearPairedPc(this@MainActivity)
-                                    paired = null
-                                }) {
-                                    Text("Unpair PC", color = Color(0xFFEF4444))
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text("LiteLink", color = cs.onBackground, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        if (connected) "Synced live" else "Ecosystem Companion",
+                                        color = if (connected) successColor else cs.onSurfaceVariant,
+                                        fontSize = 11.5.sp
+                                    )
                                 }
                             }
+                            IconButton(onClick = {
+                                darkTheme = !darkTheme
+                                Prefs.setDarkTheme(this@MainActivity, darkTheme)
+                            }) {
+                                Icon(
+                                    if (darkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                    contentDescription = "Toggle theme",
+                                    tint = cs.onSurface
+                                )
+                            }
                         }
-                    } else {
-                        if (pendingCode != null) {
+                    },
+                    bottomBar = {
+                        NavigationBar(containerColor = cs.surfaceContainerLow) {
+                            AppTab.entries.forEach { tab ->
+                                NavigationBarItem(
+                                    selected = currentTab == tab,
+                                    onClick = { currentTab = tab },
+                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                    label = { Text(tab.label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+                ) { padding ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(padding)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        statusBanner?.let { msg ->
                             Card(
-                                colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2132)),
+                                colors = CardDefaults.cardColors(containerColor = cs.secondaryContainer),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(Modifier.padding(16.dp)) {
-                                    Text("Confirm code on your PC", color = Color(0xFFF59E0B), fontWeight = FontWeight.SemiBold)
-                                    Text(pendingCode!!, color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
-                                    Text(pairMessage, color = Color(0xFF8E9CB6), fontSize = 12.sp)
+                                Row(
+                                    Modifier.padding(12.dp).fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(msg, color = cs.onSecondaryContainer, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { statusBanner = null }, modifier = Modifier.size(24.dp)) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = cs.onSecondaryContainer, modifier = Modifier.size(16.dp))
+                                    }
                                 }
                             }
-                            Spacer(Modifier.height(12.dp))
                         }
 
-                        Text("Nearby PCs on Wi-Fi", color = Color(0xFFEEF2FA), fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(8.dp))
-                        if (discovered.isEmpty()) {
-                            Text("Searching for LiteLink PCs…", color = Color(0xFF8E9CB6), fontSize = 13.sp)
-                        } else {
-                            discovered.forEach { pc ->
-                                Card(
-                                    colors = CardDefaults.cardColors(containerColor = Color(0xFF151B28)),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(14.dp).fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column {
-                                            Text(pc.name, color = Color.White, fontWeight = FontWeight.SemiBold)
-                                            Text("${pc.ip}:${pc.port}", color = Color(0xFF8E9CB6), fontSize = 12.sp)
-                                        }
-                                        Button(onClick = {
-                                            scope.launch {
+                        when (currentTab) {
+                            AppTab.Home -> HomeTab(
+                                paired = paired,
+                                connected = connected,
+                                lastError = lastError,
+                                recentEvents = recentEvents,
+                                notifGranted = LiteLinkService.hasNotificationAccess(this@MainActivity),
+                                successColor = successColor,
+                                successBg = successBg,
+                                onGoConnect = { currentTab = AppTab.Connect },
+                                onReconnect = { LiteLinkService.activeInstance?.reconnectNow() },
+                                onPushClipboard = {
+                                    val ok = LiteLinkService.activeInstance?.pushClipboardNow() == true
+                                    statusBanner = if (ok) "Clipboard pushed to PC!" else "Copy text first (or connect to PC)"
+                                },
+                                onSendFile = { filePicker.launch(arrayOf("*/*")) },
+                                onOpenNotifSettings = {
+                                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                },
+                                onUnpair = {
+                                    Prefs.clearPairedPc(this@MainActivity)
+                                    paired = null
+                                    currentTab = AppTab.Connect
+                                }
+                            )
+
+                            AppTab.Connect -> ConnectTab(
+                                isScanning = isScanning,
+                                scanStatus = scanStatus,
+                                discovered = discovered,
+                                btDevices = btDevices,
+                                pendingCode = pendingCode,
+                                pairMessage = pairMessage,
+                                manualIp = manualIp,
+                                manualPort = manualPort,
+                                onManualIpChange = { manualIp = it },
+                                onManualPortChange = { manualPort = it },
+                                onScanQr = {
+                                    if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                        launchQrScanner(qrLauncher)
+                                    } else {
+                                        cameraLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                },
+                                onSearchDevices = {
+                                    scope.launch {
+                                        DiscoveryClient.activeSubnetScan(this@MainActivity, manualPort.toIntOrNull() ?: 47890)
+                                    }
+                                },
+                                onPairPc = { pc ->
+                                    scope.launch {
+                                        requestPair(
+                                            http = http,
+                                            pc = pc,
+                                            onCode = { code ->
+                                                pendingCode = code
+                                                pairMessage = "Approve this code on ${pc.name}"
+                                            },
+                                            onApproved = { newPaired ->
+                                                Prefs.savePairedPc(this@MainActivity, newPaired)
+                                                paired = newPaired
+                                                pendingCode = null
+                                                LiteLinkService.start(this@MainActivity)
+                                                LiteLinkService.activeInstance?.reconnectNow()
+                                                currentTab = AppTab.Home
+                                            },
+                                            onError = { msg -> statusBanner = msg }
+                                        )
+                                    }
+                                },
+                                onManualConnect = {
+                                    val ip = manualIp.trim()
+                                    val port = manualPort.toIntOrNull() ?: 47890
+                                    if (ip.isEmpty()) {
+                                        statusBanner = "Enter your PC's IP address (shown in LiteLink on Windows)."
+                                    } else {
+                                        scope.launch {
+                                            statusBanner = "Checking $ip:$port…"
+                                            val found = DiscoveryClient.probePc(ip, port)
+                                            if (found == null) {
+                                                statusBanner = "Could not reach $ip:$port. Check same Wi-Fi and switch PC Wi-Fi to Private."
+                                            } else {
+                                                statusBanner = null
                                                 requestPair(
-                                                    pc = pc,
+                                                    http = http,
+                                                    pc = found,
                                                     onCode = { code ->
                                                         pendingCode = code
-                                                        pairMessage = "Click Approve on ${pc.name}"
+                                                        pairMessage = "Approve this code on ${found.name}"
                                                     },
                                                     onApproved = { newPaired ->
                                                         Prefs.savePairedPc(this@MainActivity, newPaired)
                                                         paired = newPaired
                                                         pendingCode = null
                                                         LiteLinkService.start(this@MainActivity)
+                                                        LiteLinkService.activeInstance?.reconnectNow()
+                                                        currentTab = AppTab.Home
                                                     },
-                                                    onError = { msg -> pairMessage = msg }
+                                                    onError = { msg -> statusBanner = msg }
                                                 )
                                             }
-                                        }) { Text("Pair") }
+                                        }
                                     }
                                 }
-                            }
+                            )
+
+                            AppTab.Files -> FilesTab(
+                                paired = paired,
+                                onPickFile = { filePicker.launch(arrayOf("*/*")) },
+                                onGoConnect = { currentTab = AppTab.Connect }
+                            )
+
+                            AppTab.Settings -> SettingsTab(
+                                darkTheme = darkTheme,
+                                deviceName = Prefs.deviceName(this@MainActivity),
+                                notifGranted = LiteLinkService.hasNotificationAccess(this@MainActivity),
+                                onToggleTheme = {
+                                    darkTheme = !darkTheme
+                                    Prefs.setDarkTheme(this@MainActivity, darkTheme)
+                                },
+                                onOpenNotifSettings = {
+                                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                },
+                                onRequestPerms = {
+                                    val req = mutableListOf<String>()
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) req.add(Manifest.permission.POST_NOTIFICATIONS)
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        req.add(Manifest.permission.BLUETOOTH_CONNECT)
+                                        req.add(Manifest.permission.BLUETOOTH_SCAN)
+                                    }
+                                    if (req.isNotEmpty()) permsLauncher.launch(req.toTypedArray())
+                                }
+                            )
                         }
+                        Spacer(Modifier.height(12.dp))
                     }
                 }
             }
         }
     }
 
+    private fun launchQrScanner(launcher: androidx.activity.result.ActivityResultLauncher<ScanOptions>) {
+        val opts = ScanOptions().apply {
+            setPrompt("Scan the QR code shown in LiteLink on your PC")
+            setBeepEnabled(false)
+            setOrientationLocked(true)
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+        }
+        launcher.launch(opts)
+    }
+
+    private suspend fun pairFromQrUri(http: OkHttpClient, raw: String): Result<PairedPc> = withContext(Dispatchers.IO) {
+        runCatching {
+            val uri = Uri.parse(raw.trim())
+            if (uri.scheme != "litelink" || uri.host != "pair") {
+                error("Not a LiteLink QR code. Open Devices & QR on your PC.")
+            }
+            val ip = uri.getQueryParameter("ip") ?: error("QR missing PC IP")
+            val port = uri.getQueryParameter("port")?.toIntOrNull() ?: 47890
+            val qrToken = uri.getQueryParameter("token") ?: error("QR missing pairing token")
+
+            val body = JSONObject().apply {
+                put("qr_token", qrToken)
+                put("device_id", Prefs.deviceId(this@MainActivity))
+                put("device_name", Prefs.deviceName(this@MainActivity))
+                put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
+                put("platform", "android")
+            }.toString()
+
+            val req = Request.Builder()
+                .url("http://$ip:$port/api/pair/qr")
+                .post(body.toRequestBody("application/json".toMediaType()))
+                .build()
+
+            http.newCall(req).execute().use { r ->
+                val text = r.body?.string().orEmpty()
+                val json = runCatching { JSONObject(text) }.getOrNull()
+                if (!r.isSuccessful || json == null || !json.optBoolean("ok")) {
+                    error(json?.optString("error")?.ifBlank { null } ?: "Could not pair with $ip:$port (HTTP ${r.code})")
+                }
+                PairedPc(
+                    deviceId = json.optString("pc_device_id"),
+                    name = json.optString("pc_name", "Windows PC"),
+                    ip = ip,
+                    port = port,
+                    token = json.optString("token")
+                )
+            }
+        }
+    }
+
     private suspend fun requestPair(
+        http: OkHttpClient,
         pc: DiscoveredPc,
         onCode: (String) -> Unit,
         onApproved: (PairedPc) -> Unit,
         onError: (String) -> Unit
     ) = withContext(Dispatchers.IO) {
-        val http = OkHttpClient()
         val payload = JSONObject().apply {
             put("device_id", Prefs.deviceId(this@MainActivity))
             put("device_name", Prefs.deviceName(this@MainActivity))
@@ -172,7 +471,9 @@ class MainActivity : ComponentActivity() {
             http.newCall(req).execute().use { r ->
                 if (!r.isSuccessful) null else JSONObject(r.body?.string().orEmpty())
             }
-        }.getOrNull() ?: return@withContext onError("Could not reach ${pc.name}")
+        }.getOrNull() ?: return@withContext withContext(Dispatchers.Main) {
+            onError("Could not reach ${pc.name} at ${pc.ip}:${pc.port}")
+        }
 
         val reqId = initResp.optString("request_id")
         val code = initResp.optString("verification_code")
@@ -189,21 +490,433 @@ class MainActivity : ComponentActivity() {
 
             when (statusJson.optString("status")) {
                 "approved" -> {
-                    val token = statusJson.optString("token")
                     val p = PairedPc(
                         deviceId = statusJson.optString("pc_device_id"),
                         name = statusJson.optString("pc_name", pc.name),
                         ip = pc.ip,
                         port = pc.port,
-                        token = token
+                        token = statusJson.optString("token")
                     )
                     withContext(Dispatchers.Main) { onApproved(p) }
                     return@withContext
                 }
                 "rejected" -> {
-                    withContext(Dispatchers.Main) { onError("Rejected on PC") }
+                    withContext(Dispatchers.Main) { onError("Pairing rejected on ${pc.name}") }
                     return@withContext
                 }
+            }
+        }
+    }
+
+    private suspend fun uploadFile(http: OkHttpClient, pc: PairedPc, uri: Uri, name: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val encoded = URLEncoder.encode(name, "UTF-8")
+            val body = object : RequestBody() {
+                override fun contentType() = "application/octet-stream".toMediaType()
+                override fun writeTo(sink: BufferedSink) {
+                    contentResolver.openInputStream(uri)?.source()?.use { sink.writeAll(it) }
+                }
+            }
+            val req = Request.Builder()
+                .url("http://${pc.ip}:${pc.port}/api/upload?name=$encoded")
+                .header("X-LiteLink-Token", pc.token)
+                .put(body)
+                .build()
+            runCatching { http.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+        }
+
+    private fun resolveFileName(uri: Uri): String? =
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+}
+
+@Composable
+private fun HomeTab(
+    paired: PairedPc?,
+    connected: Boolean,
+    lastError: String?,
+    recentEvents: List<String>,
+    notifGranted: Boolean,
+    successColor: Color,
+    successBg: Color,
+    onGoConnect: () -> Unit,
+    onReconnect: () -> Unit,
+    onPushClipboard: () -> Unit,
+    onSendFile: () -> Unit,
+    onOpenNotifSettings: () -> Unit,
+    onUnpair: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    if (paired == null) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Rounded.PhonelinkSetup, contentDescription = null, tint = cs.primary, modifier = Modifier.size(36.dp))
+                Text("Pair your PC in seconds", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = cs.onSurface)
+                Text(
+                    "Scan the QR code in LiteLink on Windows, or search for your PC on Wi-Fi.",
+                    fontSize = 13.5.sp,
+                    color = cs.onSurfaceVariant
+                )
+                Button(
+                    onClick = onGoConnect,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Connect to PC", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        return
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        shape = RoundedCornerShape(24.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(cs.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Computer, contentDescription = null, tint = cs.onPrimaryContainer)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(paired.name, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = cs.onSurface)
+                        Text("${paired.ip}:${paired.port}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = cs.onSurfaceVariant)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(if (connected) successBg else cs.surfaceContainerHigh)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(if (connected) successColor else LiteLinkColors.AccentAmber))
+                        Spacer(Modifier.width(5.dp))
+                        Text(if (connected) "Online" else "Offline", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = if (connected) successColor else cs.onSurfaceVariant)
+                    }
+                }
+            }
+
+            if (!connected && lastError != null) {
+                Text(lastError, fontSize = 12.sp, color = cs.error)
+            }
+
+            if (!connected) {
+                FilledTonalButton(onClick = onReconnect, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Reconnect Now")
+                }
+            }
+        }
+    }
+
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        ActionTile(Modifier.weight(1f), Icons.Rounded.ContentPasteGo, "Push Clipboard", "Send copied text", onPushClipboard)
+        ActionTile(Modifier.weight(1f), Icons.Rounded.UploadFile, "Send File", "Stream to PC", onSendFile)
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        ActionTile(
+            Modifier.weight(1f),
+            Icons.Rounded.NotificationsActive,
+            "Alerts Mirror",
+            if (notifGranted) "Enabled" else "Tap to enable",
+            onOpenNotifSettings
+        )
+        ActionTile(Modifier.weight(1f), Icons.Rounded.LinkOff, "Unpair PC", "Switch device", onUnpair)
+    }
+
+    if (recentEvents.isNotEmpty()) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Recent Activity", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = cs.onSurface)
+                recentEvents.take(5).forEach { ev ->
+                    Text("• $ev", fontSize = 12.5.sp, color = cs.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionTile(
+    modifier: Modifier,
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        onClick = onClick,
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        shape = RoundedCornerShape(18.dp),
+        modifier = modifier
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(icon, contentDescription = null, tint = cs.primary, modifier = Modifier.size(22.dp))
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = cs.onSurface)
+            Text(subtitle, fontSize = 11.5.sp, color = cs.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun ConnectTab(
+    isScanning: Boolean,
+    scanStatus: String,
+    discovered: List<DiscoveredPc>,
+    btDevices: List<PairedBluetoothItem>,
+    pendingCode: String?,
+    pairMessage: String,
+    manualIp: String,
+    manualPort: String,
+    onManualIpChange: (String) -> Unit,
+    onManualPortChange: (String) -> Unit,
+    onScanQr: () -> Unit,
+    onSearchDevices: () -> Unit,
+    onPairPc: (DiscoveredPc) -> Unit,
+    onManualConnect: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+
+    // Hero QR Scanner CTA
+    Button(
+        onClick = onScanQr,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().height(54.dp)
+    ) {
+        Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(10.dp))
+        Text("Scan PC QR Code", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+    }
+
+    // Active Wi-Fi + Bluetooth Search button
+    FilledTonalButton(
+        onClick = onSearchDevices,
+        enabled = !isScanning,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().height(48.dp)
+    ) {
+        if (isScanning) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(10.dp))
+            Text("Searching Wi-Fi & Bluetooth…")
+        } else {
+            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Search Devices")
+        }
+    }
+
+    Text(scanStatus, fontSize = 12.5.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
+
+    if (pendingCode != null) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = cs.secondaryContainer),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Confirm code on your PC", color = cs.onSecondaryContainer, fontWeight = FontWeight.SemiBold)
+                Text(pendingCode, color = cs.onSecondaryContainer, fontSize = 36.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp)
+                Text(pairMessage, color = cs.onSecondaryContainer, fontSize = 12.5.sp)
+            }
+        }
+    }
+
+    Text("Nearby PCs on Wi-Fi", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onBackground)
+    if (discovered.isEmpty()) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                "No PCs found yet. Tap Search Devices, or use Scan PC QR Code above for instant pairing.",
+                color = cs.onSurfaceVariant,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(16.dp)
+            )
+        }
+    } else {
+        discovered.forEach { pc ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    Modifier.padding(14.dp).fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Computer, contentDescription = null, tint = cs.primary)
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text(pc.name, color = cs.onSurface, fontWeight = FontWeight.SemiBold)
+                            Text("${pc.ip}:${pc.port}", color = cs.onSurfaceVariant, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+                    Button(onClick = { onPairPc(pc) }, shape = RoundedCornerShape(10.dp)) {
+                        Text("Pair")
+                    }
+                }
+            }
+        }
+    }
+
+    Text("Paired Bluetooth Devices", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onBackground)
+    if (btDevices.isEmpty()) {
+        Text("Grant Bluetooth permission or pair your PC in Android Bluetooth settings.", color = cs.onSurfaceVariant, fontSize = 12.5.sp)
+    } else {
+        btDevices.forEach { dev ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(Modifier.padding(14.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        if (dev.isComputer) Icons.Rounded.Laptop else Icons.Rounded.Bluetooth,
+                        contentDescription = null,
+                        tint = if (dev.isComputer) cs.primary else cs.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(dev.name, color = cs.onSurface, fontWeight = FontWeight.Medium)
+                        Text(dev.address, color = cs.onSurfaceVariant, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            }
+        }
+    }
+
+    // Manual IP connect card
+    Card(
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Enter PC IP Manually", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = cs.onSurface)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = manualIp,
+                    onValueChange = onManualIpChange,
+                    placeholder = { Text("192.168.31.75") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1.7f)
+                )
+                OutlinedTextField(
+                    value = manualPort,
+                    onValueChange = onManualPortChange,
+                    placeholder = { Text("47890") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Button(onClick = onManualConnect, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Text("Connect")
+            }
+            Text(
+                "Same Wi-Fi • Set PC network profile to Private in Windows Settings",
+                fontSize = 11.5.sp,
+                color = cs.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun FilesTab(paired: PairedPc?, onPickFile: () -> Unit, onGoConnect: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = cs.primary, modifier = Modifier.size(32.dp))
+            Text("Send Files to PC", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = cs.onSurface)
+            Text(
+                "Files stream directly over Wi-Fi with minimal memory usage. Incoming files from your PC save automatically to Downloads/LiteLink.",
+                fontSize = 13.sp,
+                color = cs.onSurfaceVariant
+            )
+            if (paired != null) {
+                Button(onClick = onPickFile, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                    Icon(Icons.Rounded.UploadFile, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Pick & Send to ${paired.name}")
+                }
+            } else {
+                FilledTonalButton(onClick = onGoConnect, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text("Connect a PC First")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsTab(
+    darkTheme: Boolean,
+    deviceName: String,
+    notifGranted: Boolean,
+    onToggleTheme: () -> Unit,
+    onOpenNotifSettings: () -> Unit,
+    onRequestPerms: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Column {
+                    Text("Dark Theme", fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+                    Text(if (darkTheme) "Using Dark palette" else "Using Light palette", fontSize = 12.sp, color = cs.onSurfaceVariant)
+                }
+                Switch(checked = darkTheme, onCheckedChange = { onToggleTheme() })
+            }
+            HorizontalDivider(color = cs.outlineVariant)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Column {
+                    Text("Notification Access", fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+                    Text(if (notifGranted) "Mirroring active" else "Required to mirror alerts to PC", fontSize = 12.sp, color = cs.onSurfaceVariant)
+                }
+                FilledTonalButton(onClick = onOpenNotifSettings) {
+                    Text(if (notifGranted) "Manage" else "Enable")
+                }
+            }
+            HorizontalDivider(color = cs.outlineVariant)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Column {
+                    Text("Device Name", fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+                    Text(deviceName, fontSize = 12.sp, color = cs.onSurfaceVariant)
+                }
+                TextButton(onClick = onRequestPerms) { Text("Permissions") }
             }
         }
     }

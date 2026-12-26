@@ -27,6 +27,13 @@ object Prefs {
     fun deviceName(ctx: Context): String =
         prefs(ctx).getString("device_name", null) ?: Build.MODEL
 
+    fun isDarkTheme(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("dark_theme", true)
+
+    fun setDarkTheme(ctx: Context, dark: Boolean) {
+        prefs(ctx).edit().putBoolean("dark_theme", dark).apply()
+    }
+
     fun savePairedPc(ctx: Context, pc: PairedPc) {
         prefs(ctx).edit()
             .putString("pc_id", pc.deviceId)

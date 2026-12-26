@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::DEFAULT_PORT;
 
+fn default_theme_mode() -> String {
+    "dark".to_string()
+}
+
 /// A persistently paired device in the LiteLink ecosystem (no re-pairing needed).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairedDevice {
@@ -28,6 +32,10 @@ pub struct AppConfig {
     pub watch_outbox_folder: bool,
     pub close_to_tray: bool,
     pub start_with_windows: bool,
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String, // "dark" | "light"
+    #[serde(default = "generate_token")]
+    pub qr_pair_token: String,
     pub download_dir: String,
     pub outbox_dir: String,
     #[serde(default)]
@@ -45,6 +53,8 @@ impl AppConfig {
             watch_outbox_folder: true,
             close_to_tray: true,
             start_with_windows: false,
+            theme_mode: default_theme_mode(),
+            qr_pair_token: generate_token(),
             download_dir,
             outbox_dir,
             paired_devices: Vec::new(),
