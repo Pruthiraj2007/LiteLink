@@ -1,3 +1,5 @@
+#![cfg_attr(all(not(debug_assertions), feature = "gui"), windows_subsystem = "windows")]
+
 mod autostart;
 mod bluetooth;
 mod clipboard;
