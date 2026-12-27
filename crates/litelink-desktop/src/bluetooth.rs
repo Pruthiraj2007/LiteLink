@@ -141,6 +141,7 @@ mod win_bt {
 }
 
 /// Returns true when the Bluetooth Class of Device indicates a phone / smartphone.
+#[cfg(target_os = "windows")]
 fn is_phone_class(class_of_device: u32) -> bool {
     // Major Device Class bits [12:8]: 0x02 = Phone
     ((class_of_device >> 8) & 0x1F) == 0x02
