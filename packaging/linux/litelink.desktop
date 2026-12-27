@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=LiteLink
+GenericName=Phone-to-PC Ecosystem
+Comment=Ultra-lightweight Rust + Kotlin alternative to vivo Office Kit and Windows Phone Link
+Exec=litelink-desktop
+Icon=litelink
+Terminal=false
+Categories=Network;Utility;FileTransfer;
+StartupWMClass=LiteLink
+Keywords=phone;android;sync;clipboard;file;transfer;

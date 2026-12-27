@@ -1,0 +1,13 @@
+[Unit]
+Description=LiteLink Background Sync Service (Headless)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/litelink-desktop --headless
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
