@@ -495,6 +495,7 @@ async fn handle_ws_client(
         files: state.offered_files_list(),
     };
     let _ = send_json(&mut sender, &snapshot).await;
+    let _ = send_json(&mut sender, &crate::power::read_pc_telemetry()).await;
 
     let latest_clip = state.with_lock(|d| d.clipboard_history.front().cloned());
     if let Some(entry) = latest_clip {
@@ -509,8 +510,16 @@ async fn handle_ws_client(
         .await;
     }
 
+    let mut telemetry_tick = tokio::time::interval(std::time::Duration::from_secs(20));
+    telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
     loop {
         tokio::select! {
+            _ = telemetry_tick.tick() => {
+                if send_json(&mut sender, &crate::power::read_pc_telemetry()).await.is_err() {
+                    break;
+                }
+            }
             broadcast_res = rx.recv() => {
                 match broadcast_res {
                     Ok(msg) => {
@@ -550,6 +559,10 @@ async fn handle_ws_client(
                                 ClientMessage::Telemetry {
                                     battery_percent,
                                     is_charging,
+                                    charging_speed,
+                                    charging_watts,
+                                    plugged_type,
+                                    temp_c,
                                     wifi_ssid,
                                     ringer_mode,
                                     dnd_enabled,
@@ -559,6 +572,10 @@ async fn handle_ws_client(
                                         DeviceTelemetry {
                                             battery_percent,
                                             is_charging,
+                                            charging_speed,
+                                            charging_watts,
+                                            plugged_type,
+                                            temp_c,
                                             wifi_ssid,
                                             ringer_mode,
                                             dnd_enabled,

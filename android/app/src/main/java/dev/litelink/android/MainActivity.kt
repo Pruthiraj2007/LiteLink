@@ -81,6 +81,8 @@ class MainActivity : ComponentActivity() {
             val lastError by LiteLinkService.lastError.collectAsState()
             val recentEvents by LiteLinkService.recentEvents.collectAsState()
             val activeTransfer by LiteLinkService.activeTransfer.collectAsState()
+            val phoneBattery by LiteLinkService.phoneBattery.collectAsState()
+            val pcBattery by LiteLinkService.pcBattery.collectAsState()
 
             val http = remember {
                 OkHttpClient.Builder()
@@ -265,6 +267,8 @@ class MainActivity : ComponentActivity() {
                                 lastError = lastError,
                                 recentEvents = recentEvents,
                                 activeTransfer = activeTransfer,
+                                phoneBattery = phoneBattery,
+                                pcBattery = pcBattery,
                                 notifGranted = LiteLinkService.hasNotificationAccess(this@MainActivity),
                                 successColor = successColor,
                                 successBg = successBg,
@@ -622,6 +626,8 @@ private fun HomeTab(
     lastError: String?,
     recentEvents: List<String>,
     activeTransfer: TransferProgress?,
+    phoneBattery: PhoneBatteryInfo,
+    pcBattery: PcBatteryInfo?,
     notifGranted: Boolean,
     successColor: Color,
     successBg: Color,
@@ -696,6 +702,33 @@ private fun HomeTab(
                 }
             }
 
+            pcBattery?.let { pc ->
+                if (pc.percent != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            if (pc.isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
+                            contentDescription = null,
+                            tint = if (pc.isCharging) successColor else cs.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        LinearProgressIndicator(
+                            progress = { (pc.percent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.weight(1f).height(7.dp).clip(RoundedCornerShape(99.dp))
+                        )
+                        Text(
+                            "${pc.percent}%${if (pc.isCharging) " • Charging" else if (pc.onAcPower) " • Plugged" else ""}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface
+                        )
+                    }
+                }
+            }
+
             if (!connected && lastError != null) {
                 Text(lastError, fontSize = 12.sp, color = cs.error)
             }
@@ -705,6 +738,70 @@ private fun HomeTab(
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Reconnect Now")
+                }
+            }
+        }
+    }
+
+    // Phone Battery & Charging Speed Card (shows Fast vs Normal charging + Watts + Temp!)
+    if (phoneBattery.percent >= 0) {
+        val isFast = phoneBattery.isCharging && phoneBattery.chargingSpeed == "fast"
+        val badgeText = when {
+            isFast -> "⚡ Fast Charging${phoneBattery.watts?.let { " • %.1fW".format(it) } ?: ""}"
+            phoneBattery.isCharging -> "Normal Charging${phoneBattery.watts?.let { " • %.1fW".format(it) } ?: ""}"
+            else -> "On Battery"
+        }
+        val badgeBg = when {
+            isFast -> cs.secondaryContainer
+            phoneBattery.isCharging -> successBg
+            else -> cs.surfaceContainerHigh
+        }
+        val badgeFg = when {
+            isFast -> LiteLinkColors.AccentAmber
+            phoneBattery.isCharging -> successColor
+            else -> cs.onSurfaceVariant
+        }
+        Card(
+            colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            if (isFast) Icons.Rounded.Bolt else if (phoneBattery.isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
+                            contentDescription = null,
+                            tint = badgeFg,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Phone Battery • ${phoneBattery.percent}%", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = cs.onSurface)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(badgeBg)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(badgeText, color = badgeFg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                LinearProgressIndicator(
+                    progress = { (phoneBattery.percent / 100f).coerceIn(0f, 1f) },
+                    color = if (isFast) LiteLinkColors.AccentAmber else if (phoneBattery.isCharging) successColor else cs.primary,
+                    modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(99.dp))
+                )
+                val metaParts = buildList {
+                    if (phoneBattery.pluggedType.isNotEmpty()) add(phoneBattery.pluggedType.uppercase())
+                    phoneBattery.tempC?.let { add("%.0f°C".format(it)) }
+                }
+                if (metaParts.isNotEmpty()) {
+                    Text(metaParts.joinToString(" • "), fontSize = 11.5.sp, color = cs.onSurfaceVariant)
                 }
             }
         }

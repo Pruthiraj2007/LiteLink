@@ -9,6 +9,7 @@ mod folder_watch;
 mod gui;
 mod media;
 mod notifier;
+mod power;
 mod server;
 mod single_instance;
 mod state;

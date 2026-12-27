@@ -48,6 +48,21 @@ data class TransferProgress(
         get() = if (totalBytes > 0) (transferredBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
 }
 
+data class PhoneBatteryInfo(
+    val percent: Int = -1,
+    val isCharging: Boolean = false,
+    val chargingSpeed: String = "none", // "fast" | "normal" | "none"
+    val watts: Float? = null,
+    val pluggedType: String = "",
+    val tempC: Float? = null
+)
+
+data class PcBatteryInfo(
+    val percent: Int? = null,
+    val isCharging: Boolean = false,
+    val onAcPower: Boolean = true
+)
+
 class LiteLinkService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val http = OkHttpClient.Builder()
@@ -71,6 +86,12 @@ class LiteLinkService : Service() {
 
         private val _activeTransfer = MutableStateFlow<TransferProgress?>(null)
         val activeTransfer: StateFlow<TransferProgress?> = _activeTransfer
+
+        private val _phoneBattery = MutableStateFlow(PhoneBatteryInfo())
+        val phoneBattery: StateFlow<PhoneBatteryInfo> = _phoneBattery
+
+        private val _pcBattery = MutableStateFlow<PcBatteryInfo?>(null)
+        val pcBattery: StateFlow<PcBatteryInfo?> = _pcBattery
 
         fun setTransfer(progress: TransferProgress?) {
             _activeTransfer.value = progress
@@ -213,6 +234,14 @@ class LiteLinkService : Service() {
     private fun handleServerMessage(pc: PairedPc, raw: String) {
         val msg = runCatching { JSONObject(raw) }.getOrNull() ?: return
         when (msg.optString("type")) {
+            "pc_telemetry" -> {
+                val pct = if (msg.isNull("battery_percent")) null else msg.optInt("battery_percent")
+                _pcBattery.value = PcBatteryInfo(
+                    percent = pct,
+                    isCharging = msg.optBoolean("is_charging", false),
+                    onAcPower = msg.optBoolean("on_ac_power", true)
+                )
+            }
             "clipboard_update" -> {
                 if (msg.optString("source") != Prefs.deviceName(this)) {
                     val text = msg.optString("text")
@@ -289,24 +318,78 @@ class LiteLinkService : Service() {
 
     private suspend fun telemetryLoop() {
         while (scope.isActive) {
-            if (_connected.value) sendTelemetryOnce()
-            delay(30_000)
+            sendTelemetryOnce()
+            delay(15_000)
         }
     }
 
     private fun sendTelemetryOnce() {
-        val bm = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val level = bm?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val scale = bm?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-        val status = bm?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+        val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val voltageMv = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
+        val tempTenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+        val maxCurrUa = intent?.getIntExtra("max_charging_current", 0) ?: 0
+        val maxVoltUv = intent?.getIntExtra("max_charging_voltage", 0) ?: 0
+
+        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL
-        val pct = if (level >= 0 && scale > 0) (level * 100 / scale) else null
+        val pct = if (level >= 0 && scale > 0) (level * 100 / scale) else -1
+        val tempC = if (tempTenths > 0) tempTenths / 10f else null
+
+        val pluggedType = when (plugged) {
+            BatteryManager.BATTERY_PLUGGED_AC -> "ac"
+            BatteryManager.BATTERY_PLUGGED_USB -> "usb"
+            BatteryManager.BATTERY_PLUGGED_WIRELESS -> "wireless"
+            else -> ""
+        }
+
+        // Compute live charging wattage cleanly across OEM sign conventions.
+        val bm = getSystemService(BatteryManager::class.java)
+        val rawCurr = kotlin.math.abs(bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0)
+        val amps = when {
+            rawCurr > 20_000 -> rawCurr / 1_000_000f // reported in microamps
+            rawCurr > 0 -> rawCurr / 1_000f          // reported in milliamps
+            else -> 0f
+        }
+        val volts = if (voltageMv > 0) voltageMv / 1000f else 0f
+        val liveWatts = if (amps > 0f && volts > 0f) amps * volts else 0f
+        val maxWatts = if (maxCurrUa > 0 && maxVoltUv > 0) {
+            (maxCurrUa / 1_000_000f) * (maxVoltUv / 1_000_000f)
+        } else 0f
+        val bestWatts = when {
+            !isCharging -> null
+            liveWatts >= 1.0f -> liveWatts
+            maxWatts >= 1.0f -> maxWatts
+            else -> null
+        }
+
+        val speed = when {
+            !isCharging -> "none"
+            (bestWatts != null && bestWatts >= 14.0f) -> "fast"
+            (plugged == BatteryManager.BATTERY_PLUGGED_AC && maxWatts >= 14.0f) -> "fast"
+            else -> "normal"
+        }
+
+        _phoneBattery.value = PhoneBatteryInfo(
+            percent = pct,
+            isCharging = isCharging,
+            chargingSpeed = speed,
+            watts = bestWatts,
+            pluggedType = pluggedType,
+            tempC = tempC
+        )
 
         sendJson(JSONObject().apply {
             put("type", "telemetry")
-            if (pct != null) put("battery_percent", pct)
-            put("is_charging", charging)
+            if (pct >= 0) put("battery_percent", pct)
+            put("is_charging", isCharging)
+            put("charging_speed", speed)
+            if (bestWatts != null) put("charging_watts", bestWatts.toDouble())
+            if (pluggedType.isNotEmpty()) put("plugged_type", pluggedType)
+            if (tempC != null) put("temp_c", tempC.toDouble())
         })
     }
 
@@ -327,6 +410,7 @@ class LiteLinkService : Service() {
         when (action) {
             "vol_up" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
             "vol_down" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
+            "mute" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, 0)
             "play_pause" -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
             "next" -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_NEXT)
             "prev" -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PREVIOUS)

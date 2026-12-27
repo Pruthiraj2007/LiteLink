@@ -508,14 +508,30 @@ impl LiteLinkApp {
     }
 
     fn draw_home(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let (clients, paired_count, recent_activity, cfg) = self.state.with_lock(|d| {
+        let (clients, paired_count, recent_activity, cfg, outbox_count) = self.state.with_lock(|d| {
             let clients: Vec<_> = d.clients.values().cloned().collect();
             let log: Vec<_> = d.activity_log.iter().take(6).cloned().collect();
-            (clients, d.config.paired_devices.len(), log, d.config.clone())
+            let outbox = d.offered_files.len();
+            (clients, d.config.paired_devices.len(), log, d.config.clone(), outbox)
         });
 
-        ui.label(RichText::new("Ecosystem Hub").size(28.0).strong().color(pal.text_primary));
-        ui.label(RichText::new("Your Windows PC and Android phone, effortlessly in sync.").size(13.5).color(pal.text_muted));
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Desktop Hub").size(30.0).strong().color(pal.text_primary));
+                ui.label(
+                    RichText::new(if clients.is_empty() {
+                        "Connect your phone over local Wi-Fi to start syncing."
+                    } else {
+                        "Your phone and PC are linked over local Wi-Fi."
+                    })
+                    .size(13.5)
+                    .color(pal.text_muted),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                pill_badge(ui, &self.state.lan_ip(), pal.bg_card_high, pal.text_primary);
+            });
+        });
         ui.add_space(18.0);
 
         if let Some(dev) = clients.first() {
@@ -593,7 +609,7 @@ impl LiteLinkApp {
                 ui.add_space(4.0);
                 pill_badge(
                     ui,
-                    if cfg.watch_outbox_folder { "Watching" } else { "Off" },
+                    &format!("{outbox_count} queued"),
                     if cfg.watch_outbox_folder { pal.success_container } else { pal.bg_card_high },
                     if cfg.watch_outbox_folder { pal.success } else { pal.text_muted },
                 );
@@ -665,8 +681,11 @@ impl LiteLinkApp {
                     ui.label(RichText::new(sub).size(12.5).color(pal.text_muted));
 
                     ui.add_space(8.0);
-                    if let Some(pct) = dev.telemetry.battery_percent {
-                        let bar_color = if dev.telemetry.is_charging {
+                    let t = &dev.telemetry;
+                    if let Some(pct) = t.battery_percent {
+                        let bar_color = if t.charging_speed == "fast" {
+                            pal.accent
+                        } else if t.is_charging {
                             pal.success
                         } else if pct <= 20 {
                             pal.error
@@ -676,17 +695,50 @@ impl LiteLinkApp {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::ProgressBar::new(pct as f32 / 100.0)
-                                    .desired_width(120.0)
-                                    .desired_height(8.0)
+                                    .desired_width(130.0)
+                                    .desired_height(9.0)
                                     .fill(bar_color),
                             );
-                            let txt = if dev.telemetry.is_charging {
-                                format!("{pct}% • Charging")
+                            ui.label(RichText::new(format!("{pct}% Battery")).size(13.0).strong().color(pal.text_primary));
+
+                            if t.is_charging {
+                                let is_fast = t.charging_speed == "fast";
+                                let plug = match t.plugged_type.as_deref() {
+                                    Some("ac") => "AC",
+                                    Some("usb") => "USB",
+                                    Some("wireless") => "Wireless",
+                                    _ => "",
+                                };
+                                let watts = t
+                                    .charging_watts
+                                    .filter(|&w| w >= 1.0)
+                                    .map(|w| format!(" • {w:.1}W"))
+                                    .unwrap_or_default();
+                                let label = if is_fast {
+                                    format!("⚡ Fast Charging{watts}")
+                                } else if !plug.is_empty() {
+                                    format!("Normal Charging ({plug}){watts}")
+                                } else {
+                                    format!("Normal Charging{watts}")
+                                };
+                                let (bg, fg) = if is_fast {
+                                    (Color32::from_rgb(0x4A, 0x29, 0x10), pal.accent)
+                                } else {
+                                    (pal.success_container, pal.success)
+                                };
+                                pill_badge(ui, &label, bg, fg);
                             } else {
-                                format!("{pct}%")
-                            };
-                            ui.label(RichText::new(txt).size(12.5).strong().color(pal.text_primary));
+                                pill_badge(ui, "On Battery", pal.bg_card_high, pal.text_muted);
+                            }
+
+                            if let Some(temp) = t.temp_c {
+                                if temp > 0.0 {
+                                    ui.label(RichText::new(format!("{temp:.0}°C")).size(12.0).color(pal.text_muted));
+                                }
+                            }
                         });
+                    } else {
+                        ui.label(RichText::new("Waiting for phone battery telemetry…").size(12.0).color(pal.text_muted));
                     }
                 });
 
@@ -708,35 +760,69 @@ impl LiteLinkApp {
                     }
                 });
             });
+        });
 
-            if !dev.media.title.is_empty() {
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&dev.media.title).size(14.0).strong().color(pal.text_primary));
-                        if !dev.media.artist.is_empty() {
-                            ui.label(RichText::new(&dev.media.artist).size(12.0).color(pal.text_muted));
-                        }
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        for (label, action) in [
-                            ("Vol+", "vol_up"),
-                            ("Vol-", "vol_down"),
-                            ("Next", "next"),
-                            (if dev.media.playing { "Pause" } else { "Play" }, "play_pause"),
-                            ("Prev", "prev"),
-                        ] {
-                            if secondary_btn(ui, pal, label).clicked() {
-                                self.state.broadcast(ServerMessage::MediaCommand {
-                                    action: action.to_string(),
-                                });
-                            }
-                        }
-                    });
+        ui.add_space(16.0);
+
+        // Standalone Stitch Media Remote Card (ALWAYS visible when a phone is connected!)
+        squircle_card(pal.bg_card, pal.border, 20.0).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Phone Media Remote").size(16.0).strong().color(pal.text_primary));
+                pill_badge(ui, &dev.name, pal.nav_active_bg, pal.primary);
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let (art_rect, _) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(art_rect, Rounding::same(12.0), pal.nav_active_bg);
+                p.circle_filled(art_rect.center() + Vec2::new(-4.0, 6.0), 5.0, pal.primary);
+                p.line_segment(
+                    [art_rect.center() + Vec2::new(1.0, 6.0), art_rect.center() + Vec2::new(1.0, -9.0)],
+                    Stroke::new(2.2_f32, pal.primary),
+                );
+                p.line_segment(
+                    [art_rect.center() + Vec2::new(1.0, -9.0), art_rect.center() + Vec2::new(9.0, -5.0)],
+                    Stroke::new(2.2_f32, pal.primary),
+                );
+
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    let title = if dev.media.title.is_empty() {
+                        "Phone Media Ready"
+                    } else {
+                        &dev.media.title
+                    };
+                    let artist = if dev.media.artist.is_empty() {
+                        "Controls Spotify, YouTube & active players on your phone"
+                    } else {
+                        &dev.media.artist
+                    };
+                    ui.label(RichText::new(title).size(15.0).strong().color(pal.text_primary));
+                    ui.label(RichText::new(artist).size(12.0).color(pal.text_muted));
                 });
-            }
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if secondary_btn(ui, pal, "Vol+").clicked() {
+                        self.state.broadcast(ServerMessage::MediaCommand { action: "vol_up".to_string() });
+                    }
+                    if secondary_btn(ui, pal, "Mute").clicked() {
+                        self.state.broadcast(ServerMessage::MediaCommand { action: "mute".to_string() });
+                    }
+                    if secondary_btn(ui, pal, "Vol-").clicked() {
+                        self.state.broadcast(ServerMessage::MediaCommand { action: "vol_down".to_string() });
+                    }
+                    if secondary_btn(ui, pal, "Next").clicked() {
+                        self.state.broadcast(ServerMessage::MediaCommand { action: "next".to_string() });
+                    }
+                    if primary_btn(ui, pal, if dev.media.playing { "Pause" } else { "Play / Pause" }).clicked() {
+                        self.state.broadcast(ServerMessage::MediaCommand { action: "play_pause".to_string() });
+                    }
+                    if secondary_btn(ui, pal, "Prev").clicked() {
+                        self.state.broadcast(ServerMessage::MediaCommand { action: "prev".to_string() });
+                    }
+                });
+            });
         });
     }
 

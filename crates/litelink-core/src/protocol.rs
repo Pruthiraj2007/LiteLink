@@ -47,6 +47,14 @@ pub struct PhoneNotification {
 pub struct DeviceTelemetry {
     pub battery_percent: Option<u8>,
     pub is_charging: bool,
+    #[serde(default)]
+    pub charging_speed: String, // "fast" | "normal" | "none"
+    #[serde(default)]
+    pub charging_watts: Option<f32>,
+    #[serde(default)]
+    pub plugged_type: Option<String>, // "ac" | "usb" | "wireless"
+    #[serde(default)]
+    pub temp_c: Option<f32>,
     pub wifi_ssid: Option<String>,
     pub ringer_mode: Option<String>, // "normal" | "vibrate" | "silent"
     pub dnd_enabled: bool,
@@ -69,6 +77,11 @@ pub enum ServerMessage {
         device_name: String,
         protocol_version: u32,
         auto_sync_clipboard: bool,
+    },
+    PcTelemetry {
+        battery_percent: Option<u8>,
+        is_charging: bool,
+        on_ac_power: bool,
     },
     ClipboardUpdate {
         text: String,
@@ -118,6 +131,14 @@ pub enum ClientMessage {
         battery_percent: Option<u8>,
         #[serde(default)]
         is_charging: bool,
+        #[serde(default)]
+        charging_speed: String,
+        #[serde(default)]
+        charging_watts: Option<f32>,
+        #[serde(default)]
+        plugged_type: Option<String>,
+        #[serde(default)]
+        temp_c: Option<f32>,
         #[serde(default)]
         wifi_ssid: Option<String>,
         #[serde(default)]

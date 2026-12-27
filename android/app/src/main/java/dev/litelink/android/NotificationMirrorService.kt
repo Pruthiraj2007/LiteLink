@@ -20,7 +20,7 @@ class NotificationMirrorService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (sbn.packageName == packageName || sbn.isOngoing) return
+        if (sbn.packageName == packageName) return
         val extras = sbn.notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val body = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
@@ -30,6 +30,21 @@ class NotificationMirrorService : NotificationListenerService() {
             val ai = packageManager.getApplicationInfo(sbn.packageName, 0)
             packageManager.getApplicationLabel(ai).toString()
         }.getOrDefault(sbn.packageName)
+
+        // Forward active media player track title & artist straight to PC Media Remote!
+        if (sbn.notification.category == Notification.CATEGORY_TRANSPORT ||
+            extras.containsKey(Notification.EXTRA_MEDIA_SESSION)
+        ) {
+            LiteLinkService.activeInstance?.sendJson(JSONObject().apply {
+                put("type", "media_update")
+                put("title", title)
+                put("artist", if (body.isNotBlank()) "$body • $appLabel" else appLabel)
+                put("playing", true)
+            })
+            return
+        }
+
+        if (sbn.isOngoing) return
 
         LiteLinkService.activeInstance?.sendJson(JSONObject().apply {
             put("type", "notification")
