@@ -15,6 +15,7 @@ mod single_instance;
 mod state;
 #[cfg(feature = "gui")]
 mod tray;
+mod updater;
 
 use anyhow::Result;
 use state::AppState;

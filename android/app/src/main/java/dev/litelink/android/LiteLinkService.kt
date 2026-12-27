@@ -63,6 +63,20 @@ data class PcBatteryInfo(
     val onAcPower: Boolean = true
 )
 
+data class ClipboardItem(
+    val text: String,
+    val source: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+data class MirroredNotifItem(
+    val id: String,
+    val app: String,
+    val title: String,
+    val body: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
 class LiteLinkService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val http = OkHttpClient.Builder()
@@ -92,6 +106,27 @@ class LiteLinkService : Service() {
 
         private val _pcBattery = MutableStateFlow<PcBatteryInfo?>(null)
         val pcBattery: StateFlow<PcBatteryInfo?> = _pcBattery
+
+        private val _clipboardHistory = MutableStateFlow<List<ClipboardItem>>(emptyList())
+        val clipboardHistory: StateFlow<List<ClipboardItem>> = _clipboardHistory
+
+        private val _mirroredNotifs = MutableStateFlow<List<MirroredNotifItem>>(emptyList())
+        val mirroredNotifs: StateFlow<List<MirroredNotifItem>> = _mirroredNotifs
+
+        fun recordClipboardItem(text: String, source: String) {
+            if (text.isBlank()) return
+            val existing = _clipboardHistory.value.filterNot { it.text == text }
+            _clipboardHistory.value = (listOf(ClipboardItem(text, source)) + existing).take(25)
+        }
+
+        fun recordNotifItem(item: MirroredNotifItem) {
+            val existing = _mirroredNotifs.value.filterNot { it.id == item.id }
+            _mirroredNotifs.value = (listOf(item) + existing).take(25)
+        }
+
+        fun clearClipboardHistory() {
+            _clipboardHistory.value = emptyList()
+        }
 
         fun setTransfer(progress: TransferProgress?) {
             _activeTransfer.value = progress
@@ -172,6 +207,7 @@ class LiteLinkService : Service() {
             put("type", "clipboard_set")
             put("text", text)
         })
+        recordClipboardItem(text, "Phone")
         logEvent("Sent clipboard (${text.take(28)}${if (text.length > 28) "…" else ""})")
         return true
     }
@@ -247,6 +283,7 @@ class LiteLinkService : Service() {
                     val text = msg.optString("text")
                     val cm = getSystemService(ClipboardManager::class.java)
                     cm?.setPrimaryClip(ClipData.newPlainText("LiteLink", text))
+                    recordClipboardItem(text, msg.optString("source", "PC"))
                     logEvent("Clipboard from PC: ${text.take(28)}")
                 }
             }

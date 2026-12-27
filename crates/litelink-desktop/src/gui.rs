@@ -14,7 +14,8 @@ use crate::bluetooth::scan_bluetooth_now;
 use crate::clipboard::write_system_clipboard;
 use crate::discovery::scan_wifi_subnet;
 use crate::state::{unix_now, AppState, ConnectedDevice, PairApprovalState};
-use crate::tray::TraySignals;
+use crate::tray::{pump_tray_events, TraySignals};
+use crate::updater::{UpdateState, UpdaterHandle, RELEASES_PAGE_URL};
 
 /// Color tokens derived directly from Stitch DESIGN.md ("LiteLink Design System").
 #[derive(Clone, Copy)]
@@ -102,6 +103,7 @@ pub struct LiteLinkApp {
     device_name_draft: String,
     manual_ip_draft: String,
     pair_code_draft: String,
+    updater: UpdaterHandle,
     cached_qr_payload: String,
     cached_qr_size: usize,
     cached_qr_modules: Vec<bool>,
@@ -132,6 +134,7 @@ impl LiteLinkApp {
             device_name_draft: cfg.device_name,
             manual_ip_draft: String::new(),
             pair_code_draft: String::new(),
+            updater: UpdaterHandle::default(),
             cached_qr_payload: String::new(),
             cached_qr_size: 0,
             cached_qr_modules: Vec::new(),
@@ -215,6 +218,7 @@ impl LiteLinkApp {
 
 impl eframe::App for LiteLinkApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        pump_tray_events();
         self.handle_tray_and_close(ctx);
         ctx.request_repaint_after(Duration::from_millis(if self.window_hidden { 1500 } else { 400 }));
         if self.window_hidden {
@@ -1360,6 +1364,92 @@ impl LiteLinkApp {
                     self.state.update_config(|c| c.start_with_windows = v);
                 } else {
                     self.state.push_activity("Could not update Windows startup setting");
+                }
+            }
+        });
+        ui.add_space(12.0);
+
+        // InkMD-style In-App GitHub Updater Card (SHA-256 verified)
+        squircle_card(pal.bg_card, pal.border, 18.0).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Software Updates").size(15.0).strong().color(pal.text_primary));
+                pill_badge(ui, &format!("v{}", env!("CARGO_PKG_VERSION")), pal.nav_active_bg, pal.primary);
+            });
+            ui.add_space(6.0);
+            match self.updater.state() {
+                UpdateState::Idle => {
+                    ui.label(RichText::new("Downloads installers over HTTPS and verifies SHA256SUMS.txt before launching.").size(12.5).color(pal.text_muted));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if primary_btn(ui, pal, "Check for Updates").clicked() {
+                            self.updater.check_in_background();
+                        }
+                        if secondary_btn(ui, pal, "Open Releases").clicked() {
+                            let _ = open::that(RELEASES_PAGE_URL);
+                        }
+                    });
+                }
+                UpdateState::Checking => {
+                    ui.label(RichText::new("Checking GitHub Releases…").size(13.0).color(pal.primary));
+                }
+                UpdateState::UpToDate { version } => {
+                    ui.horizontal(|ui| {
+                        pill_badge(ui, "Up to date", pal.success_container, pal.success);
+                        ui.label(RichText::new(format!("You're running the latest release (v{version}).")).size(12.5).color(pal.text_muted));
+                    });
+                    ui.add_space(8.0);
+                    if secondary_btn(ui, pal, "Check Again").clicked() {
+                        self.updater.check_in_background();
+                    }
+                }
+                UpdateState::Available { version, title, asset_name, download_url, checksums_url, notes } => {
+                    pill_badge(ui, &format!("Update available • v{version}"), pal.bg_card_high, pal.accent);
+                    ui.add_space(4.0);
+                    if !title.is_empty() {
+                        ui.label(RichText::new(&title).size(13.5).strong().color(pal.text_primary));
+                    }
+                    if !notes.is_empty() {
+                        ui.label(RichText::new(notes).size(12.0).color(pal.text_muted));
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if primary_btn(ui, pal, &format!("Download {asset_name}")).clicked() {
+                            self.updater.download_and_verify(asset_name, download_url, checksums_url);
+                        }
+                        if secondary_btn(ui, pal, "View Notes").clicked() {
+                            let _ = open::that(RELEASES_PAGE_URL);
+                        }
+                    });
+                }
+                UpdateState::Downloading { asset_name, stage } => {
+                    ui.label(RichText::new(format!("{stage} ({asset_name})")).size(12.5).color(pal.primary));
+                    ui.add_space(6.0);
+                    ui.add(egui::ProgressBar::new(0.6).desired_height(8.0).animate(true));
+                }
+                UpdateState::ReadyToInstall { asset_name, path, verified } => {
+                    ui.horizontal(|ui| {
+                        if verified {
+                            pill_badge(ui, "SHA-256 Verified", pal.success_container, pal.success);
+                        }
+                        ui.label(RichText::new(format!("Ready to install: {asset_name}")).size(13.0).strong().color(pal.text_primary));
+                    });
+                    ui.add_space(8.0);
+                    if primary_btn(ui, pal, "Launch Setup Wizard").clicked() {
+                        let _ = open::that(&path);
+                    }
+                }
+                UpdateState::Error(msg) => {
+                    ui.label(RichText::new(msg).size(12.5).color(pal.error));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if secondary_btn(ui, pal, "Retry").clicked() {
+                            self.updater.check_in_background();
+                        }
+                        if secondary_btn(ui, pal, "Open Releases").clicked() {
+                            let _ = open::that(RELEASES_PAGE_URL);
+                        }
+                    });
                 }
             }
         });

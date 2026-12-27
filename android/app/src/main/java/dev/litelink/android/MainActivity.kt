@@ -83,6 +83,9 @@ class MainActivity : ComponentActivity() {
             val activeTransfer by LiteLinkService.activeTransfer.collectAsState()
             val phoneBattery by LiteLinkService.phoneBattery.collectAsState()
             val pcBattery by LiteLinkService.pcBattery.collectAsState()
+            val clipboardHistory by LiteLinkService.clipboardHistory.collectAsState()
+            val mirroredNotifs by LiteLinkService.mirroredNotifs.collectAsState()
+            var updateState by remember { mutableStateOf<AndroidUpdateState>(AndroidUpdateState.Idle) }
 
             val http = remember {
                 OkHttpClient.Builder()
@@ -374,8 +377,15 @@ class MainActivity : ComponentActivity() {
                             AppTab.Files -> FilesTab(
                                 paired = paired,
                                 activeTransfer = activeTransfer,
+                                clipboardHistory = clipboardHistory,
                                 onPickFile = { filePicker.launch(arrayOf("*/*")) },
-                                onGoConnect = { currentTab = AppTab.Connect }
+                                onGoConnect = { currentTab = AppTab.Connect },
+                                onCopyClip = { text ->
+                                    val cm = getSystemService(android.content.ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("LiteLink", text))
+                                    statusBanner = "Copied to clipboard!"
+                                },
+                                onClearClip = { LiteLinkService.clearClipboardHistory() }
                             )
 
                             AppTab.Settings -> SettingsTab(
@@ -383,6 +393,8 @@ class MainActivity : ComponentActivity() {
                                 deviceName = Prefs.deviceName(this@MainActivity),
                                 notifGranted = LiteLinkService.hasNotificationAccess(this@MainActivity),
                                 hasPairedPc = paired != null,
+                                updateState = updateState,
+                                mirroredNotifs = mirroredNotifs,
                                 onToggleTheme = {
                                     darkTheme = !darkTheme
                                     Prefs.setDarkTheme(this@MainActivity, darkTheme)
@@ -398,6 +410,15 @@ class MainActivity : ComponentActivity() {
                                         req.add(Manifest.permission.BLUETOOTH_SCAN)
                                     }
                                     if (req.isNotEmpty()) permsLauncher.launch(req.toTypedArray())
+                                },
+                                onCheckUpdate = {
+                                    scope.launch {
+                                        updateState = AndroidUpdateState.Checking
+                                        updateState = GitHubUpdater.checkLatest()
+                                    }
+                                },
+                                onOpenUrl = { url ->
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                 },
                                 onUnpair = {
                                     Prefs.clearPairedPc(this@MainActivity)
@@ -1088,8 +1109,11 @@ private fun ConnectTab(
 private fun FilesTab(
     paired: PairedPc?,
     activeTransfer: TransferProgress?,
+    clipboardHistory: List<ClipboardItem>,
     onPickFile: () -> Unit,
-    onGoConnect: () -> Unit
+    onGoConnect: () -> Unit,
+    onCopyClip: (String) -> Unit,
+    onClearClip: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     activeTransfer?.let { TransferProgressCard(it) }
@@ -1119,6 +1143,30 @@ private fun FilesTab(
             }
         }
     }
+
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text("Clipboard History", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onBackground)
+        if (clipboardHistory.isNotEmpty()) {
+            TextButton(onClick = onClearClip) { Text("Clear") }
+        }
+    }
+    if (clipboardHistory.isEmpty()) {
+        Card(colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+            Text("Synced clipboard items between your phone and PC will appear here.", color = cs.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+        }
+    } else {
+        clipboardHistory.forEach { item ->
+            Card(colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(14.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(Modifier.weight(1f)) {
+                        Text(item.source, fontSize = 11.sp, color = cs.primary, fontWeight = FontWeight.SemiBold)
+                        Text(item.text.take(160), fontSize = 13.sp, color = cs.onSurface)
+                    }
+                    TextButton(onClick = { onCopyClip(item.text) }) { Text("Copy") }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1127,9 +1175,13 @@ private fun SettingsTab(
     deviceName: String,
     notifGranted: Boolean,
     hasPairedPc: Boolean,
+    updateState: AndroidUpdateState,
+    mirroredNotifs: List<MirroredNotifItem>,
     onToggleTheme: () -> Unit,
     onOpenNotifSettings: () -> Unit,
     onRequestPerms: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onOpenUrl: (String) -> Unit,
     onUnpair: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1170,6 +1222,66 @@ private fun SettingsTab(
                     Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = cs.error)
                     Spacer(Modifier.width(8.dp))
                     Text("Unpair PC", color = cs.error)
+                }
+            }
+        }
+    }
+
+    // InkMD-style Software Updates Card
+    Card(
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Software Updates", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onSurface)
+                Text("v${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = cs.primary, fontWeight = FontWeight.SemiBold)
+            }
+            when (updateState) {
+                AndroidUpdateState.Idle -> {
+                    Text("Checks GitHub Releases for newer signed LiteLink APKs.", fontSize = 12.sp, color = cs.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onCheckUpdate, shape = RoundedCornerShape(10.dp)) { Text("Check for Updates") }
+                        OutlinedButton(onClick = { onOpenUrl(GitHubUpdater.RELEASES_URL) }, shape = RoundedCornerShape(10.dp)) { Text("Releases") }
+                    }
+                }
+                AndroidUpdateState.Checking -> {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("Checking GitHub Releases…", fontSize = 12.5.sp, color = cs.primary)
+                    }
+                }
+                is AndroidUpdateState.UpToDate -> {
+                    Text("You're on the latest version (v${updateState.version}).", fontSize = 12.5.sp, color = cs.onSurfaceVariant)
+                    OutlinedButton(onClick = onCheckUpdate, shape = RoundedCornerShape(10.dp)) { Text("Check Again") }
+                }
+                is AndroidUpdateState.Available -> {
+                    Text("New version available: v${updateState.version}", fontWeight = FontWeight.SemiBold, color = LiteLinkColors.AccentAmber)
+                    if (updateState.notes.isNotBlank()) Text(updateState.notes, fontSize = 12.sp, color = cs.onSurfaceVariant)
+                    Button(onClick = { onOpenUrl(updateState.pageUrl) }, shape = RoundedCornerShape(10.dp)) { Text("Download v${updateState.version}") }
+                }
+                is AndroidUpdateState.Error -> {
+                    Text(updateState.message, fontSize = 12.sp, color = cs.error)
+                    OutlinedButton(onClick = onCheckUpdate, shape = RoundedCornerShape(10.dp)) { Text("Retry") }
+                }
+            }
+        }
+    }
+
+    if (mirroredNotifs.isNotEmpty()) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Recent Mirrored Alerts", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = cs.onSurface)
+                mirroredNotifs.take(6).forEach { n ->
+                    Column {
+                        Text("${n.app} • ${n.title}", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = cs.onSurface)
+                        Text(n.body.take(120), fontSize = 11.5.sp, color = cs.onSurfaceVariant)
+                    }
                 }
             }
         }

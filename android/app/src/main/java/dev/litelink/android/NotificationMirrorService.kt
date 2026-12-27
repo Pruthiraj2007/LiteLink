@@ -46,6 +46,9 @@ class NotificationMirrorService : NotificationListenerService() {
 
         if (sbn.isOngoing) return
 
+        LiteLinkService.recordNotifItem(
+            MirroredNotifItem(id = sbn.key, app = appLabel, title = title, body = body)
+        )
         LiteLinkService.activeInstance?.sendJson(JSONObject().apply {
             put("type", "notification")
             put("id", sbn.key)

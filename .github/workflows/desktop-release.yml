@@ -38,7 +38,7 @@ jobs:
       - name: Build Windows Setup Wizard (.exe)
         shell: pwsh
         run: |
-          $ver = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $matches[1] } else { "0.4.0" }
+          $ver = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $matches[1] } else { "0.5.0" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$ver" packaging\windows\LiteLink.iss
           Copy-Item target\release\litelink-desktop.exe dist\litelink-desktop.exe -Force
@@ -74,19 +74,13 @@ jobs:
       - name: Build Linux release binary
         run: cargo build --release -p litelink-desktop
 
-      - name: Package Linux .deb & Setup Wizard tarball
+      - name: Package Linux .deb, .tar.gz & Setup Wizard (.run)
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          if [[ ! "${VER}" =~ ^[0-9] ]]; then VER="0.4.0"; fi
+          if [[ ! "${VER}" =~ ^[0-9] ]]; then VER="0.5.0"; fi
           mkdir -p dist
           chmod +x packaging/linux/install.sh packaging/linux/build-deb.sh
           ./packaging/linux/build-deb.sh "${VER}" dist
-          STAGE="dist/LiteLink-v${VER}-Linux-x64"
-          mkdir -p "${STAGE}"
-          cp target/release/litelink-desktop packaging/linux/install.sh packaging/linux/litelink.desktop packaging/linux/litelink.service LICENSE README.md "${STAGE}/"
-          if [[ -f assets/logo-256.png ]]; then cp assets/logo-256.png "${STAGE}/litelink.png"; fi
-          tar -czf "dist/LiteLink-v${VER}-Linux-x64.tar.gz" -C dist "LiteLink-v${VER}-Linux-x64"
-          rm -rf "${STAGE}"
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4

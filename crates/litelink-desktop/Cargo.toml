@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 default = ["gui"]
-gui = ["dep:eframe", "dep:rfd", "dep:open", "dep:tray-icon"]
+gui = ["dep:eframe", "dep:rfd", "dep:open", "dep:tray-icon", "dep:gtk"]
 
 [dependencies]
 anyhow = "1"
@@ -21,9 +21,14 @@ qrcode = { version = "0.14", default-features = false }
 rfd = { version = "0.15", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs", "signal"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tray-icon = { version = "0.19", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 winrt-notification = "0.5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.18", optional = true }
