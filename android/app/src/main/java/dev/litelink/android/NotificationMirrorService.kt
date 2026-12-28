@@ -43,13 +43,14 @@ class NotificationMirrorService : NotificationListenerService() {
         if (sbn.packageName == packageName) return
         if ((sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
-        val extras = sbn.notification.extras
+        val extras = sbn.notification.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()
             ?: ""
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
         val normalText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         val linesText = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.filterNotNull()
             ?.takeLast(3)
             ?.joinToString(" • ") { it.toString() }
             .orEmpty()

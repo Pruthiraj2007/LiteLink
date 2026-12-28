@@ -64,5 +64,35 @@ Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""LiteLink Di
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM {#MyAppExeName}"; Flags: runhidden waituntilterminated; RunOnceId: "KillLiteLink"
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""LiteLink Sync (TCP 47890)"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFwTcp"; Check: IsAdminInstallMode
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""LiteLink Discovery (UDP 47891)"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFwUdp"; Check: IsAdminInstallMode
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}"
+
+[Code]
+procedure StopRunningLiteLink;
+var
+  ResultCode: Integer;
+begin
+  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    if ResultCode = 0 then
+      Sleep(500);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopRunningLiteLink;
+  Result := '';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    StopRunningLiteLink
+  else if CurUninstallStep = usPostUninstall then
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'LiteLink');
+end;

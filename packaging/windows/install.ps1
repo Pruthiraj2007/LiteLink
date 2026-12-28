@@ -30,20 +30,41 @@ function Write-Banner {
     Write-Host ""
 }
 
+function Stop-LiteLinkProcess {
+    Stop-Process -Name "litelink-desktop" -Force -ErrorAction SilentlyContinue
+    $deadline = (Get-Date).AddSeconds(2)
+    while ((Get-Process -Name "litelink-desktop" -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) {
+        Start-Sleep -Milliseconds 150
+    }
+    if (Get-Process -Name "litelink-desktop" -ErrorAction SilentlyContinue) {
+        Write-Host "  Warning: litelink-desktop is still running after 2s." -ForegroundColor Yellow
+    }
+}
+
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 if ($Uninstall) {
     Write-Banner
     Write-Host "Stopping running LiteLink instances..."
-    Stop-Process -Name "litelink-desktop" -Force -ErrorAction SilentlyContinue
+    Stop-LiteLinkProcess
     Remove-Item $StartMenuShortcut -Force -ErrorAction SilentlyContinue
     Remove-Item $DesktopShortcut -Force -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path $RunKey -Name $AppName -ErrorAction SilentlyContinue
     if ($IsAdmin) {
         netsh advfirewall firewall delete rule name="LiteLink Sync (TCP 47890)" | Out-Null
         netsh advfirewall firewall delete rule name="LiteLink Discovery (UDP 47891)" | Out-Null
+    } else {
+        Write-Host "  Note: Not running as Administrator; Windows Firewall rules (if any) were not removed." -ForegroundColor DarkGray
     }
-    if (Test-Path $InstallDir) { Remove-Item $InstallDir -Recurse -Force }
+    if (Test-Path $InstallDir) {
+        try {
+            Remove-Item $InstallDir -Recurse -Force -ErrorAction Stop
+        } catch {
+            Write-Host "Error: Could not remove '$InstallDir': $($_.Exception.Message)" -ForegroundColor Red
+            Write-Host "Please ensure LiteLink is closed and retry uninstall." -ForegroundColor Red
+            exit 1
+        }
+    }
     Write-Host "LiteLink has been uninstalled." -ForegroundColor Green
     exit 0
 }
@@ -77,8 +98,7 @@ if (-not $Silent) {
 
 Write-Host ""
 Write-Host "[1/4] Stopping any running LiteLink instance..." -ForegroundColor Yellow
-Stop-Process -Name "litelink-desktop" -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 400
+Stop-LiteLinkProcess
 
 Write-Host "[2/4] Copying files to $InstallDir ..." -ForegroundColor Yellow
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null

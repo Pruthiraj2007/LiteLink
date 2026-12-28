@@ -68,7 +68,7 @@ object DiscoveryClient {
         .build()
 
     /**
-     * Listens for UDP beacons from Windows PCs.
+     * Listens for UDP beacons from desktop PCs (Windows, Linux, macOS).
      * Acquires a WifiManager.MulticastLock so Android/vivo Wi-Fi chips do NOT drop broadcast packets.
      */
     suspend fun listenLoop(ctx: Context) = withContext(Dispatchers.IO) {
@@ -95,15 +95,21 @@ object DiscoveryClient {
                         runCatching { socket.receive(packet) }.onSuccess {
                             val raw = String(packet.data, 0, packet.length, Charsets.UTF_8)
                             val json = runCatching { JSONObject(raw) }.getOrNull() ?: return@onSuccess
+                            val platform = json.optString("platform").lowercase()
                             if (json.optString("app") == "litelink" &&
-                                json.optString("platform") == "windows"
+                                platform != "android" && platform != "ios"
                             ) {
                                 val ip = packet.address.hostAddress ?: return@onSuccess
+                                val pcName = json.optString("device_name")
+                                    .takeIf { it.isNotBlank() && it != "null" }
+                                    ?: "LiteLink PC"
                                 upsertPc(
                                     ctx,
                                     DiscoveredPc(
-                                        deviceId = json.optString("device_id", ip),
-                                        name = json.optString("device_name", "Windows PC"),
+                                        deviceId = json.optString("device_id")
+                                            .takeIf { it.isNotBlank() && it != "null" }
+                                            ?: ip,
+                                        name = pcName,
                                         ip = ip,
                                         port = json.optInt("port", DEFAULT_SERVER_PORT),
                                         source = "wifi",
@@ -217,9 +223,14 @@ object DiscoveryClient {
                 val json = JSONObject(body)
                 val svc = json.optString("service").lowercase()
                 if (svc != "litelink") return@use null
+                val pcName = json.optString("device_name")
+                    .takeIf { it.isNotBlank() && it != "null" }
+                    ?: "LiteLink PC"
                 DiscoveredPc(
-                    deviceId = json.optString("device_id", cleanIp),
-                    name = json.optString("device_name", "Windows PC"),
+                    deviceId = json.optString("device_id")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                        ?: cleanIp,
+                    name = pcName,
                     ip = cleanIp,
                     port = json.optInt("port", port),
                     source = "scan",
@@ -229,7 +240,7 @@ object DiscoveryClient {
         }.getOrNull()
     }
 
-    /** Reads paired Bluetooth devices (shows your Windows PC if paired via Bluetooth). */
+    /** Reads paired Bluetooth devices (shows your PC if paired via Bluetooth). */
     @SuppressLint("MissingPermission")
     fun refreshBluetooth(ctx: Context) {
         val list = runCatching {

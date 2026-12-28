@@ -54,7 +54,8 @@ jobs:
           EOF
             echo "Configured release signing keystore from GitHub Secrets."
           else
-            echo "No ANDROID_KEYSTORE_BASE64 secret set — signing release APK with fallback debug key (non-debuggable, R8 minified)."
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 secret. Release builds require ANDROID_KEYSTORE_BASE64, ANDROID_STORE_PASSWORD, ANDROID_KEY_PASSWORD, and ANDROID_KEY_ALIAS to be configured in GitHub Actions secrets (debug-signing fallback is disabled)."
+            exit 1
           fi
 
       - name: Build Signed Release APKs (Universal + arm64-v8a)
