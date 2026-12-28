@@ -26,8 +26,33 @@ object Prefs {
         }
     }
 
-    fun deviceName(ctx: Context): String =
-        prefs(ctx).getString("device_name", null) ?: Build.MODEL
+    const val MAX_DEVICE_NAME_LEN = 48
+
+    fun deviceName(ctx: Context): String {
+        val custom = prefs(ctx).getString("device_name", null)?.trim()
+        return if (!custom.isNullOrBlank()) custom else Build.MODEL
+    }
+
+    fun hasCustomDeviceName(ctx: Context): Boolean =
+        !prefs(ctx).getString("device_name", null)?.trim().isNullOrBlank()
+
+    fun setDeviceName(ctx: Context, name: String): Boolean {
+        val cleaned = name.trim().replace(Regex("\\s+"), " ").take(MAX_DEVICE_NAME_LEN)
+        if (cleaned.isBlank()) return false
+        prefs(ctx).edit().putString("device_name", cleaned).apply()
+        return true
+    }
+
+    fun resetDeviceName(ctx: Context) {
+        prefs(ctx).edit().remove("device_name").apply()
+    }
+
+    fun hasCompletedOnboarding(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("onboarding_completed", false)
+
+    fun setOnboardingCompleted(ctx: Context, done: Boolean) {
+        prefs(ctx).edit().putBoolean("onboarding_completed", done).apply()
+    }
 
     fun isDarkTheme(ctx: Context): Boolean =
         themeMode(ctx) != "light"

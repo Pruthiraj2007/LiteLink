@@ -446,6 +446,16 @@ class LiteLinkService : Service() {
         return wsRef.get()?.send(obj.toString()) == true
     }
 
+    /** Sends updated phone identity live over the active WebSocket without re-pairing. */
+    fun sendDeviceInfoNow(): Boolean {
+        return sendJson(JSONObject().apply {
+            put("type", "device_info")
+            put("name", Prefs.deviceName(this@LiteLinkService))
+            put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
+            put("platform", "android")
+        })
+    }
+
     fun ringPc() {
         sendJson(JSONObject().apply { put("type", "ring_pc") })
         logEvent("Ringing PC…")
@@ -788,12 +798,7 @@ class LiteLinkService : Service() {
                 _lastError.value = null
                 updateStatus("Synced with ${pc.name}")
                 logEvent("Connected to ${pc.name}")
-                sendJson(JSONObject().apply {
-                    put("type", "device_info")
-                    put("name", Prefs.deviceName(this@LiteLinkService))
-                    put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
-                    put("platform", "android")
-                })
+                sendDeviceInfoNow()
                 sendTelemetryOnce()
             }
 

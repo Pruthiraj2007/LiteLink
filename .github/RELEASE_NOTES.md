@@ -1,28 +1,18 @@
-## LiteLink v1.0.6 — Cross-Platform Stability, Uninstall & Android Fixes
+## LiteLink v1.0.7 — InkMD-Inspired UI/UX Overhaul, Live Rename, QR & ANR Fixes
 
-Maintenance release fixing critical bugs across **Android**, **Linux**, and **Windows**.
+Major UI/UX and reliability release across **Desktop (Windows & Linux)** and **Android**!
 
 ---
 
-### What's Fixed in v1.0.6
+### What's New & Fixed in v1.0.7
 
-#### Android
-1. **Fixed instant launch crash on API 26+:** Replaced `painterResource(id = R.mipmap.ic_launcher)` (`<adaptive-icon>`, unsupported by Compose `painterResource`) with a rounded gradient `Box` and untinted `R.drawable.ic_launcher_foreground` vector.
-2. **Fixed Linux & macOS discovery:** Accepted all desktop platforms (`platform != "android" && platform != "ios"`) instead of filtering strictly for `"windows"`.
-3. **Fixed stale paired state & pairing timeout:** Added `pairedPcInitialized` so unpairing and `401` revocations clear UI state immediately; handled `"not_found"` responses immediately instead of waiting 90 seconds.
-4. **Hardened Android 14/15 foreground service:** Guarded `startForeground` / `startForegroundService` against `SecurityException` and `ForegroundServiceStartNotAllowedException`, added `stopForeground` in `onTimeout`, and guarded nullable notification extras and media-key dispatch.
-
-#### Linux
-5. **Fixed headless → GUI lock conflict:** Launching `litelink-desktop` while `litelink.service` (`--headless`) runs now gracefully hands off via loopback `POST /api/internal/handoff` (`GET /api/internal/show` reports `{"mode":"gui"|"headless"}`) instead of silently exiting `0`.
-6. **Fixed uninstall & upgrade (`install.sh` & `build-deb.sh`):** Fixed the 15-character Linux `comm` limit bug (`pkill -x "litelink-desktop"` never matched `litelink-deskto`), stopped `litelink.service` before replacing binaries, added `daemon-reload` / `reset-failed`, and added `DEBIAN/prerm` + `postrm` with `libwayland-client0` in `Depends:`.
-7. **Fixed default hostname:** Reads `/etc/hostname` and `/proc/sys/kernel/hostname` on Linux instead of defaulting to `"Windows-PC"`.
-8. **Enabled Wayland clipboard & expanded terminal list:** Enabled `arboard`'s `wayland-data-control` feature on Linux, removed the unsafe `unwrap()`, added `foot`, `ghostty`, `wezterm`, and `xfce4-terminal` to the updater, and cleared the unused `InstanceGuard` warning.
-
-#### Windows
-9. **Fixed uninstall leaving background processes & autostart behind:** Added forced `taskkill.exe /F /T /IM litelink-desktop.exe` before install/uninstall, unconditional deletion of `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\LiteLink` (even when enabled in-app), `[UninstallDelete]` for `{app}`, and a 2-second exit-wait loop in `install.ps1`.
-
-#### Docs & CI
-10. Rewrote and unified all Markdown documentation for `v1.0.6` and updated `.github/workflows/android-apk.yml` to fail clearly when release signing secrets are missing.
+1. **Branded Splash Screens & 4-Step Welcome Onboarding (All Platforms):** Native Android 12+ `SplashScreen` + smooth animated Compose/egui splash, followed by an interactive 4-step tour (Welcome → Live 7-Theme Swatches → Firewall/Permissions → Pair First Device). Replay anytime from **About LiteLink**.
+2. **Modular InkMD-Style Architecture:** Split monolithic `gui.rs` and `MainActivity.kt` into clean feature views with **zero duplicate controls** — Bento Home dashboard, Connect, Files & Clipboard, tabbed **Settings** (`Appearance`, `Connection`/`Device`, `Notifications`, `Transfers`/`Sync`, `Updates`, `Changelog`), and a dedicated **About LiteLink** view.
+3. **End-to-End Android Device Rename:** Rename your phone in **Settings → Device** (or Onboarding) with Reset-to-model; updates the paired PC live over WebSocket (`device_info`) without re-pairing.
+4. **Fixed `"Application not responding"` / `"Unknown is not responding"`:** Cached `lan_ip()` on a 15s background task (removed blocking `detect_lan_ip()` from the 250ms UI loop), set Wayland `.with_app_id("LiteLink")`, and bounded GTK tray event pumping.
+5. **Fixed QR Code Pairing & Scanning:** Pure-white 4-module quiet zone + HiDPI integer module scaling on Desktop, loopback IP warning, dual URI parsing (`litelink://pair?...` & `http(s)://ip:port/?token=...`), **Paste QR Link** fallback, and clear M3 Snackbar error reporting on Android.
+6. **Android Quick Settings Tile & Haptics:** New 1-tap `QuickClipboardTile` to push clipboard to your paired PC, plus subtle haptics and global Desktop drag-and-drop overlay.
+7. **Smart Linux Firewall Check:** Auto-detects active `ufw`/`firewalld` (no `sudo`) with a 1-click copy command to open `47890/tcp` and `47891/udp`.
 
 ---
 
@@ -30,14 +20,14 @@ Maintenance release fixing critical bugs across **Android**, **Linux**, and **Wi
 
 | Platform | File | Notes |
 | :--- | :--- | :--- |
-| **Windows 10/11 (x64)** | `LiteLink-v1.0.6-Windows-x64-Setup.exe` | Standard setup wizard with optional firewall rule & autostart |
-| **Windows Portable** | `LiteLink-v1.0.6-Windows-x64-Portable.zip` | Portable bundle with `install.ps1` |
-| **Windows Standalone** | `LiteLink-v1.0.6-Windows-x64.exe` | Single executable binary |
-| **Linux (Any Distro / Arch / Wayland)** | `LiteLink-v1.0.6-Linux-x64-Setup.run` | Interactive wizard with `ldd` check |
-| **Linux (Debian / Ubuntu / Mint)** | `LiteLink-v1.0.6-Linux-amd64.deb` | Includes launcher, `prerm`/`postrm` & systemd user service |
-| **Linux Portable** | `LiteLink-v1.0.6-Linux-x64.tar.gz` | Archive with `install.sh` |
-| **Android (Modern Phones)** | `LiteLink-v1.0.6-Android-arm64-v8a.apk` | Signed release APK (`arm64-v8a`) |
-| **Android (Universal)** | `LiteLink-v1.0.6-Android-Universal.apk` | Universal signed release APK |
+| **Windows 10/11 (x64)** | `LiteLink-v1.0.7-Windows-x64-Setup.exe` | Standard setup wizard with optional firewall rule & autostart |
+| **Windows Portable** | `LiteLink-v1.0.7-Windows-x64-Portable.zip` | Portable bundle with `install.ps1` |
+| **Windows Standalone** | `LiteLink-v1.0.7-Windows-x64.exe` | Single executable binary |
+| **Linux (Any Distro / Arch / Wayland)** | `LiteLink-v1.0.7-Linux-x64-Setup.run` | Interactive wizard with `ldd` check |
+| **Linux (Debian / Ubuntu / Mint)** | `LiteLink-v1.0.7-Linux-amd64.deb` | Includes launcher, `prerm`/`postrm` & systemd user service |
+| **Linux Portable** | `LiteLink-v1.0.7-Linux-x64.tar.gz` | Archive with `install.sh` |
+| **Android (Modern Phones)** | `LiteLink-v1.0.7-Android-arm64-v8a.apk` | Signed release APK (`arm64-v8a`) |
+| **Android (Universal)** | `LiteLink-v1.0.7-Android-Universal.apk` | Universal signed release APK |
 
 ---
 
@@ -50,6 +40,6 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 ```powershell
 # Windows PowerShell
-Get-FileHash .\LiteLink-v1.0.6-Windows-x64-Setup.exe -Algorithm SHA256
+Get-FileHash .\LiteLink-v1.0.7-Windows-x64-Setup.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```

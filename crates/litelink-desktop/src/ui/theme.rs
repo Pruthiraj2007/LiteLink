@@ -1,0 +1,875 @@
+use std::path::Path;
+
+use eframe::egui::{
+    self, pos2, Color32, FontId, Frame, Margin, Pos2, Rect, RichText, Rounding, Sense, Stroke,
+    Vec2,
+};
+
+use crate::state::unix_now;
+
+/// Standard 8px-grid spacing constants used across all desktop views.
+pub const SPACE_SM: f32 = 8.0;
+pub const SPACE_MD: f32 = 16.0;
+pub const SPACE_LG: f32 = 24.0;
+
+/// Color tokens for LiteLink's 7 studio themes.
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub is_dark: bool,
+    pub primary: Color32,
+    pub primary_container: Color32,
+    pub on_primary_container: Color32,
+    pub accent: Color32,
+    pub warning_bg: Color32,
+    pub warning_fg: Color32,
+    pub success: Color32,
+    pub success_container: Color32,
+    pub error: Color32,
+    pub error_container: Color32,
+    pub bg_canvas: Color32,
+    pub bg_rail: Color32,
+    pub bg_card: Color32,
+    pub bg_card_high: Color32,
+    pub border: Color32,
+    pub text_primary: Color32,
+    pub text_muted: Color32,
+    pub nav_active_bg: Color32,
+}
+
+impl Palette {
+    pub fn dark() -> Self {
+        Self {
+            is_dark: true,
+            primary: Color32::from_rgb(0xB3, 0xC5, 0xFF),
+            primary_container: Color32::from_rgb(0x1D, 0x56, 0xC9),
+            on_primary_container: Color32::WHITE,
+            accent: Color32::from_rgb(0xFF, 0xB6, 0x88),
+            warning_bg: Color32::from_rgb(0x4A, 0x29, 0x10),
+            warning_fg: Color32::from_rgb(0xFF, 0xCA, 0x80),
+            success: Color32::from_rgb(0x74, 0xDC, 0x8D),
+            success_container: Color32::from_rgb(0x0D, 0x53, 0x24),
+            error: Color32::from_rgb(0xFF, 0xB4, 0xAB),
+            error_container: Color32::from_rgb(0x5A, 0x1A, 0x1A),
+            bg_canvas: Color32::from_rgb(0x11, 0x13, 0x1A),
+            bg_rail: Color32::from_rgb(0x19, 0x1B, 0x22),
+            bg_card: Color32::from_rgb(0x1D, 0x1F, 0x27),
+            bg_card_high: Color32::from_rgb(0x28, 0x2A, 0x31),
+            border: Color32::from_rgb(0x36, 0x39, 0x46),
+            text_primary: Color32::from_rgb(0xE2, 0xE2, 0xEC),
+            text_muted: Color32::from_rgb(0xA4, 0xA8, 0xB9),
+            nav_active_bg: Color32::from_rgb(0x21, 0x30, 0x56),
+        }
+    }
+
+    pub fn light() -> Self {
+        Self {
+            is_dark: false,
+            primary: Color32::from_rgb(0x00, 0x3F, 0xA3),
+            primary_container: Color32::from_rgb(0x1D, 0x56, 0xC9),
+            on_primary_container: Color32::WHITE,
+            accent: Color32::from_rgb(0xB8, 0x56, 0x0E),
+            warning_bg: Color32::from_rgb(0xFF, 0xEB, 0xCC),
+            warning_fg: Color32::from_rgb(0x7A, 0x3B, 0x00),
+            success: Color32::from_rgb(0x14, 0x6C, 0x2E),
+            success_container: Color32::from_rgb(0xD7, 0xF5, 0xDF),
+            error: Color32::from_rgb(0xBA, 0x1A, 0x1A),
+            error_container: Color32::from_rgb(0xFF, 0xDA, 0xD6),
+            bg_canvas: Color32::from_rgb(0xFA, 0xF8, 0xFF),
+            bg_rail: Color32::from_rgb(0xF3, 0xF3, 0xFD),
+            bg_card: Color32::WHITE,
+            bg_card_high: Color32::from_rgb(0xE7, 0xE7, 0xF1),
+            border: Color32::from_rgb(0xCE, 0xD2, 0xE3),
+            text_primary: Color32::from_rgb(0x19, 0x1B, 0x22),
+            text_muted: Color32::from_rgb(0x4E, 0x52, 0x63),
+            nav_active_bg: Color32::from_rgb(0xDF, 0xE7, 0xFD),
+        }
+    }
+
+    pub fn amoled() -> Self {
+        Self {
+            is_dark: true,
+            primary: Color32::from_rgb(0x93, 0xC5, 0xFD),
+            primary_container: Color32::from_rgb(0x25, 0x63, 0xEB),
+            on_primary_container: Color32::WHITE,
+            accent: Color32::from_rgb(0xFF, 0xB6, 0x88),
+            warning_bg: Color32::from_rgb(0x3D, 0x20, 0x0A),
+            warning_fg: Color32::from_rgb(0xFF, 0xCA, 0x80),
+            success: Color32::from_rgb(0x74, 0xDC, 0x8D),
+            success_container: Color32::from_rgb(0x0B, 0x3D, 0x1A),
+            error: Color32::from_rgb(0xFF, 0xB4, 0xAB),
+            error_container: Color32::from_rgb(0x4A, 0x14, 0x14),
+            bg_canvas: Color32::BLACK,
+            bg_rail: Color32::from_rgb(0x08, 0x09, 0x0C),
+            bg_card: Color32::from_rgb(0x10, 0x12, 0x18),
+            bg_card_high: Color32::from_rgb(0x19, 0x1C, 0x24),
+            border: Color32::from_rgb(0x24, 0x28, 0x33),
+            text_primary: Color32::from_rgb(0xEC, 0xEF, 0xF4),
+            text_muted: Color32::from_rgb(0xA4, 0xAC, 0xBC),
+            nav_active_bg: Color32::from_rgb(0x16, 0x23, 0x3D),
+        }
+    }
+
+    pub fn ocean() -> Self {
+        Self {
+            is_dark: true,
+            primary: Color32::from_rgb(0x7D, 0xD3, 0xFC),
+            primary_container: Color32::from_rgb(0x02, 0x84, 0xC7),
+            on_primary_container: Color32::WHITE,
+            accent: Color32::from_rgb(0x5E, 0xEA, 0xD4),
+            warning_bg: Color32::from_rgb(0x3D, 0x29, 0x0E),
+            warning_fg: Color32::from_rgb(0xFD, 0xE6, 0x8A),
+            success: Color32::from_rgb(0x6E, 0xE7, 0xB7),
+            success_container: Color32::from_rgb(0x0C, 0x4A, 0x3D),
+            error: Color32::from_rgb(0xFF, 0xB4, 0xAB),
+            error_container: Color32::from_rgb(0x5A, 0x1A, 0x1A),
+            bg_canvas: Color32::from_rgb(0x07, 0x16, 0x22),
+            bg_rail: Color32::from_rgb(0x0B, 0x20, 0x30),
+            bg_card: Color32::from_rgb(0x0F, 0x29, 0x3D),
+            bg_card_high: Color32::from_rgb(0x16, 0x35, 0x4E),
+            border: Color32::from_rgb(0x1F, 0x42, 0x5E),
+            text_primary: Color32::from_rgb(0xE0, 0xF2, 0xFE),
+            text_muted: Color32::from_rgb(0x9A, 0xC0, 0xD9),
+            nav_active_bg: Color32::from_rgb(0x12, 0x38, 0x56),
+        }
+    }
+
+    pub fn nord() -> Self {
+        Self {
+            is_dark: true,
+            primary: Color32::from_rgb(0x88, 0xC0, 0xD0),
+            primary_container: Color32::from_rgb(0x5E, 0x81, 0xAC),
+            on_primary_container: Color32::WHITE,
+            accent: Color32::from_rgb(0xEB, 0xCB, 0x8B),
+            warning_bg: Color32::from_rgb(0x45, 0x38, 0x22),
+            warning_fg: Color32::from_rgb(0xEB, 0xCB, 0x8B),
+            success: Color32::from_rgb(0xA3, 0xBE, 0x8C),
+            success_container: Color32::from_rgb(0x2F, 0x3D, 0x2B),
+            error: Color32::from_rgb(0xBF, 0x61, 0x6A),
+            error_container: Color32::from_rgb(0x4C, 0x24, 0x28),
+            bg_canvas: Color32::from_rgb(0x2E, 0x34, 0x40),
+            bg_rail: Color32::from_rgb(0x33, 0x39, 0x47),
+            bg_card: Color32::from_rgb(0x3B, 0x42, 0x52),
+            bg_card_high: Color32::from_rgb(0x43, 0x4C, 0x5E),
+            border: Color32::from_rgb(0x4C, 0x56, 0x6A),
+            text_primary: Color32::from_rgb(0xEC, 0xEF, 0xF4),
+            text_muted: Color32::from_rgb(0xC8, 0xD0, 0xDE),
+            nav_active_bg: Color32::from_rgb(0x43, 0x52, 0x6B),
+        }
+    }
+
+    pub fn emerald() -> Self {
+        Self {
+            is_dark: true,
+            primary: Color32::from_rgb(0x6E, 0xE7, 0xB7),
+            primary_container: Color32::from_rgb(0x05, 0x96, 0x69),
+            on_primary_container: Color32::WHITE,
+            accent: Color32::from_rgb(0xFC, 0xD3, 0x4D),
+            warning_bg: Color32::from_rgb(0x42, 0x30, 0x0C),
+            warning_fg: Color32::from_rgb(0xFC, 0xD3, 0x4D),
+            success: Color32::from_rgb(0x6E, 0xE7, 0xB7),
+            success_container: Color32::from_rgb(0x0D, 0x45, 0x32),
+            error: Color32::from_rgb(0xFF, 0xB4, 0xAB),
+            error_container: Color32::from_rgb(0x5A, 0x1A, 0x1A),
+            bg_canvas: Color32::from_rgb(0x09, 0x1A, 0x14),
+            bg_rail: Color32::from_rgb(0x0E, 0x24, 0x1C),
+            bg_card: Color32::from_rgb(0x12, 0x2C, 0x22),
+            bg_card_high: Color32::from_rgb(0x19, 0x39, 0x2D),
+            border: Color32::from_rgb(0x1E, 0x4A, 0x3A),
+            text_primary: Color32::from_rgb(0xEC, 0xFD, 0xF5),
+            text_muted: Color32::from_rgb(0x9A, 0xC9, 0xB7),
+            nav_active_bg: Color32::from_rgb(0x14, 0x43, 0x33),
+        }
+    }
+
+    pub fn sunset() -> Self {
+        Self {
+            is_dark: true,
+            primary: Color32::from_rgb(0xFD, 0xBA, 0x74),
+            primary_container: Color32::from_rgb(0xEA, 0x58, 0x0C),
+            on_primary_container: Color32::WHITE,
+            accent: Color32::from_rgb(0xFD, 0xA4, 0xAF),
+            warning_bg: Color32::from_rgb(0x4D, 0x26, 0x10),
+            warning_fg: Color32::from_rgb(0xFD, 0xBA, 0x74),
+            success: Color32::from_rgb(0x74, 0xDC, 0x8D),
+            success_container: Color32::from_rgb(0x12, 0x46, 0x23),
+            error: Color32::from_rgb(0xFF, 0xB4, 0xAB),
+            error_container: Color32::from_rgb(0x5A, 0x1A, 0x1A),
+            bg_canvas: Color32::from_rgb(0x1B, 0x12, 0x10),
+            bg_rail: Color32::from_rgb(0x24, 0x18, 0x15),
+            bg_card: Color32::from_rgb(0x2D, 0x1E, 0x1A),
+            bg_card_high: Color32::from_rgb(0x3A, 0x27, 0x22),
+            border: Color32::from_rgb(0x4A, 0x31, 0x2A),
+            text_primary: Color32::from_rgb(0xFF, 0xF1, 0xE6),
+            text_muted: Color32::from_rgb(0xD9, 0xB8, 0xAA),
+            nav_active_bg: Color32::from_rgb(0x4A, 0x26, 0x18),
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "light" => Self::light(),
+            "amoled" => Self::amoled(),
+            "ocean" => Self::ocean(),
+            "nord" => Self::nord(),
+            "emerald" => Self::emerald(),
+            "sunset" => Self::sunset(),
+            _ => Self::dark(),
+        }
+    }
+}
+
+pub const THEME_OPTIONS: &[(&str, &str, Color32, Color32)] = &[
+    (
+        "dark",
+        "Midnight",
+        Color32::from_rgb(0x11, 0x13, 0x1A),
+        Color32::from_rgb(0x1D, 0x56, 0xC9),
+    ),
+    (
+        "light",
+        "Daylight",
+        Color32::from_rgb(0xFA, 0xF8, 0xFF),
+        Color32::from_rgb(0x1D, 0x56, 0xC9),
+    ),
+    (
+        "amoled",
+        "AMOLED",
+        Color32::from_rgb(0x00, 0x00, 0x00),
+        Color32::from_rgb(0x25, 0x63, 0xEB),
+    ),
+    (
+        "ocean",
+        "Ocean",
+        Color32::from_rgb(0x07, 0x16, 0x22),
+        Color32::from_rgb(0x02, 0x84, 0xC7),
+    ),
+    (
+        "nord",
+        "Nord",
+        Color32::from_rgb(0x2E, 0x34, 0x40),
+        Color32::from_rgb(0x88, 0xC0, 0xD0),
+    ),
+    (
+        "emerald",
+        "Emerald",
+        Color32::from_rgb(0x09, 0x1A, 0x14),
+        Color32::from_rgb(0x05, 0x96, 0x69),
+    ),
+    (
+        "sunset",
+        "Sunset",
+        Color32::from_rgb(0x1B, 0x12, 0x10),
+        Color32::from_rgb(0xEA, 0x58, 0x0C),
+    ),
+];
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub enum NavTab {
+    Home,
+    Connect,
+    Files,
+    Settings,
+    About,
+}
+
+#[derive(Clone, Copy)]
+pub enum MediaIcon {
+    Prev,
+    Play,
+    Pause,
+    Next,
+    VolDown,
+    Mute,
+    VolUp,
+}
+
+pub fn apply_theme(ctx: &egui::Context, pal: Palette) {
+    let mut visuals = if pal.is_dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    visuals.window_fill = pal.bg_canvas;
+    visuals.panel_fill = pal.bg_canvas;
+    visuals.faint_bg_color = pal.bg_card;
+    visuals.override_text_color = Some(pal.text_primary);
+    visuals.widgets.noninteractive.bg_fill = pal.bg_card;
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
+    visuals.widgets.inactive.bg_fill = pal.bg_card_high;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.border);
+    visuals.widgets.inactive.rounding = Rounding::same(10.0);
+    visuals.widgets.hovered.bg_fill = pal.nav_active_bg;
+    visuals.widgets.hovered.rounding = Rounding::same(10.0);
+    visuals.widgets.active.bg_fill = pal.nav_active_bg;
+    visuals.selection.bg_fill = pal.nav_active_bg;
+    visuals.selection.stroke = Stroke::new(1.0_f32, pal.primary);
+    ctx.set_visuals(visuals);
+
+    let mut style = (*ctx.style()).clone();
+    style.spacing.item_spacing = Vec2::new(SPACE_SM, SPACE_SM);
+    style.spacing.button_padding = Vec2::new(12.0, 6.0);
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, FontId::proportional(13.5));
+    ctx.set_style(style);
+}
+
+pub fn squircle_card(fill: Color32, stroke: Color32, radius: f32) -> Frame {
+    Frame::none()
+        .fill(fill)
+        .rounding(Rounding::same(radius))
+        .stroke(Stroke::new(1.0_f32, stroke))
+        .inner_margin(Margin::same(SPACE_MD))
+}
+
+pub fn status_pill(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
+    Frame::none()
+        .fill(bg)
+        .rounding(Rounding::same(99.0))
+        .inner_margin(Margin::symmetric(10.0, 3.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(11.0).strong().color(fg));
+        });
+}
+
+pub fn primary_btn(ui: &mut egui::Ui, pal: Palette, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(
+            RichText::new(label)
+                .color(pal.on_primary_container)
+                .strong()
+                .size(13.0),
+        )
+        .fill(pal.primary_container)
+        .rounding(Rounding::same(10.0))
+        .min_size(Vec2::new(0.0, 34.0)),
+    )
+}
+
+pub fn secondary_btn(ui: &mut egui::Ui, pal: Palette, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).color(pal.text_primary).size(12.5))
+            .fill(pal.bg_card_high)
+            .stroke(Stroke::new(1.0_f32, pal.border))
+            .rounding(Rounding::same(10.0))
+            .min_size(Vec2::new(0.0, 32.0)),
+    )
+}
+
+pub fn danger_btn(ui: &mut egui::Ui, pal: Palette, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).color(pal.error).strong().size(12.5))
+            .fill(pal.error_container)
+            .stroke(Stroke::new(1.0_f32, pal.error))
+            .rounding(Rounding::same(10.0))
+            .min_size(Vec2::new(0.0, 32.0)),
+    )
+}
+
+/// Visual theme swatch grid shared by Onboarding and Settings > Appearance.
+/// Returns the newly clicked theme id, if any.
+pub fn draw_theme_swatch_grid(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    current_theme_id: &str,
+) -> Option<&'static str> {
+    let mut picked: Option<&'static str> = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(SPACE_SM, SPACE_SM);
+        for &(id, label, bg_swatch, accent_swatch) in THEME_OPTIONS {
+            let selected = current_theme_id == id;
+            let preview_pal = Palette::from_id(id);
+            let card_fill = if selected {
+                pal.nav_active_bg
+            } else {
+                pal.bg_card_high
+            };
+            let stroke = Stroke::new(
+                if selected { 2.0_f32 } else { 1.0_f32 },
+                if selected { pal.primary } else { pal.border },
+            );
+            let resp = Frame::none()
+                .fill(card_fill)
+                .stroke(stroke)
+                .rounding(Rounding::same(12.0))
+                .inner_margin(Margin::same(10.0))
+                .show(ui, |ui| {
+                    ui.set_width(114.0);
+                    ui.vertical(|ui| {
+                        // Mini live preview card swatch
+                        let (r, _) =
+                            ui.allocate_exact_size(Vec2::new(94.0, 36.0), Sense::hover());
+                        let p = ui.painter();
+                        p.rect_filled(r, Rounding::same(7.0), bg_swatch);
+                        p.rect_stroke(
+                            r,
+                            Rounding::same(7.0),
+                            Stroke::new(1.0_f32, preview_pal.border),
+                        );
+                        // Tiny rail bar + accent pill + text line
+                        let rail = Rect::from_min_max(r.min, pos2(r.left() + 20.0, r.bottom()));
+                        p.rect_filled(rail, Rounding::same(7.0), preview_pal.bg_rail);
+                        p.rect_filled(
+                            Rect::from_min_size(pos2(r.left() + 28.0, r.top() + 8.0), Vec2::new(40.0, 6.0)),
+                            Rounding::same(3.0),
+                            accent_swatch,
+                        );
+                        p.rect_filled(
+                            Rect::from_min_size(pos2(r.left() + 28.0, r.top() + 20.0), Vec2::new(54.0, 5.0)),
+                            Rounding::same(2.5),
+                            preview_pal.text_muted,
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(label)
+                                    .size(12.0)
+                                    .strong()
+                                    .color(if selected {
+                                        pal.primary
+                                    } else {
+                                        pal.text_primary
+                                    }),
+                            );
+                            if selected {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let (dr, _) =
+                                            ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                        ui.painter().circle_filled(dr.center(), 4.0, pal.primary);
+                                    },
+                                );
+                            }
+                        });
+                    });
+                })
+                .response
+                .interact(Sense::click());
+            if resp.clicked() {
+                picked = Some(id);
+            }
+        }
+    });
+    picked
+}
+
+/// Brand squircle matching `assets/logo.svg`.
+pub fn draw_logo_mark(ui: &mut egui::Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    paint_logo_mark(ui.painter(), rect);
+}
+
+pub fn paint_logo_mark(p: &egui::Painter, rect: Rect) {
+    let scale = rect.width() / 38.0;
+    p.rect_filled(
+        rect,
+        Rounding::same(10.0 * scale),
+        Color32::from_rgb(0x1D, 0x56, 0xC9),
+    );
+    let c = rect.center();
+    let s = Stroke::new((2.2 * scale).max(1.2), Color32::WHITE);
+    p.rect_stroke(
+        Rect::from_center_size(
+            c + Vec2::new(-5.0 * scale, 0.0),
+            Vec2::new(12.0 * scale, 7.5 * scale),
+        ),
+        3.75 * scale,
+        s,
+    );
+    p.rect_stroke(
+        Rect::from_center_size(
+            c + Vec2::new(5.0 * scale, 0.0),
+            Vec2::new(12.0 * scale, 7.5 * scale),
+        ),
+        3.75 * scale,
+        s,
+    );
+    p.line_segment(
+        [
+            c + Vec2::new(-3.0 * scale, 0.0),
+            c + Vec2::new(3.0 * scale, 0.0),
+        ],
+        s,
+    );
+    let dot = pos2(rect.right() - 8.5 * scale, rect.top() + 8.5 * scale);
+    p.circle_filled(dot, 3.6 * scale, Color32::from_rgb(0xE0, 0x7A, 0x2B));
+    p.circle_stroke(
+        dot,
+        3.6 * scale,
+        Stroke::new((1.1 * scale).max(0.8), Color32::WHITE),
+    );
+}
+
+pub fn draw_nav_icon(ui: &mut egui::Ui, tab: NavTab, color: Color32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+    let p = ui.painter();
+    let s = Stroke::new(1.6_f32, color);
+    let c = r.center();
+    match tab {
+        NavTab::Home => {
+            p.line_segment([pos2(c.x, r.top() + 2.0), pos2(r.left() + 2.0, c.y)], s);
+            p.line_segment([pos2(c.x, r.top() + 2.0), pos2(r.right() - 2.0, c.y)], s);
+            p.rect_stroke(
+                Rect::from_min_max(
+                    pos2(r.left() + 4.0, c.y),
+                    pos2(r.right() - 4.0, r.bottom() - 2.0),
+                ),
+                1.0,
+                s,
+            );
+        }
+        NavTab::Connect => {
+            // QR / Link icon
+            p.rect_stroke(
+                Rect::from_min_max(pos2(r.left() + 2.0, r.top() + 2.0), pos2(c.x - 1.0, c.y - 1.0)),
+                1.0,
+                s,
+            );
+            p.rect_stroke(
+                Rect::from_min_max(pos2(c.x + 1.0, r.top() + 2.0), pos2(r.right() - 2.0, c.y - 1.0)),
+                1.0,
+                s,
+            );
+            p.rect_stroke(
+                Rect::from_min_max(pos2(r.left() + 2.0, c.y + 1.0), pos2(c.x - 1.0, r.bottom() - 2.0)),
+                1.0,
+                s,
+            );
+            p.rect_filled(
+                Rect::from_min_max(pos2(c.x + 1.5, c.y + 1.5), pos2(r.right() - 2.0, r.bottom() - 2.0)),
+                1.0,
+                color,
+            );
+        }
+        NavTab::Files => {
+            p.rect_stroke(
+                Rect::from_min_max(
+                    pos2(r.left() + 2.0, r.top() + 4.0),
+                    pos2(r.right() - 2.0, r.bottom() - 2.0),
+                ),
+                2.0,
+                s,
+            );
+            p.line_segment([pos2(r.left() + 2.0, r.top() + 4.0), pos2(c.x, r.top() + 4.0)], s);
+        }
+        NavTab::Settings => {
+            p.circle_stroke(c, 4.5, s);
+            p.circle_filled(c, 1.8, color);
+        }
+        NavTab::About => {
+            p.circle_stroke(c, 6.0, s);
+            p.circle_filled(pos2(c.x, c.y - 3.0), 1.1, color);
+            p.line_segment([pos2(c.x, c.y - 0.5), pos2(c.x, c.y + 3.5)], s);
+        }
+    }
+}
+
+pub fn icon_btn_refresh(ui: &mut egui::Ui, pal: Palette, spinning: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    let fill = if resp.hovered() {
+        pal.nav_active_bg
+    } else {
+        pal.bg_card_high
+    };
+    let fg = if spinning { pal.primary } else { pal.text_primary };
+    let p = ui.painter();
+    p.rect_filled(rect, Rounding::same(8.0), fill);
+    p.rect_stroke(rect, Rounding::same(8.0), Stroke::new(1.0_f32, pal.border));
+
+    let c = rect.center();
+    let r = 6.5_f32;
+    let angle_offset = if spinning {
+        (ui.ctx().input(|i| i.time) * 5.0) as f32
+    } else {
+        0.0
+    };
+    let mut pts = Vec::with_capacity(14);
+    for i in 0..14 {
+        let a = angle_offset + (i as f32 / 14.0) * std::f32::consts::TAU * 0.78;
+        pts.push(pos2(c.x + a.cos() * r, c.y + a.sin() * r));
+    }
+    p.add(egui::Shape::line(pts, Stroke::new(1.7_f32, fg)));
+    if let Some(&tip) = [angle_offset + std::f32::consts::TAU * 0.78].first() {
+        let tip_pos = pos2(c.x + tip.cos() * r, c.y + tip.sin() * r);
+        p.circle_filled(tip_pos, 1.8, fg);
+    }
+    if spinning {
+        ui.ctx().request_repaint();
+    }
+    resp.on_hover_text("Refresh LAN IP, Wi-Fi & Bluetooth")
+}
+
+pub fn icon_btn_about(ui: &mut egui::Ui, pal: Palette, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    let fill = if active || resp.hovered() {
+        pal.nav_active_bg
+    } else {
+        pal.bg_card_high
+    };
+    let fg = if active { pal.primary } else { pal.text_primary };
+    let p = ui.painter();
+    p.rect_filled(rect, Rounding::same(8.0), fill);
+    p.rect_stroke(rect, Rounding::same(8.0), Stroke::new(1.0_f32, pal.border));
+    let c = rect.center();
+    p.circle_stroke(c, 6.5, Stroke::new(1.5_f32, fg));
+    p.circle_filled(pos2(c.x, c.y - 3.0), 1.1, fg);
+    p.line_segment(
+        [pos2(c.x, c.y - 0.5), pos2(c.x, c.y + 3.5)],
+        Stroke::new(1.6_f32, fg),
+    );
+    resp.on_hover_text("About LiteLink")
+}
+
+pub fn file_type_badge(ui: &mut egui::Ui, pal: Palette, file_name: &str) {
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let (label, bg, fg) = match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" => (
+            "IMG",
+            if pal.is_dark {
+                Color32::from_rgb(0x1E, 0x3A, 0x5F)
+            } else {
+                Color32::from_rgb(0xD9, 0xEB, 0xFF)
+            },
+            if pal.is_dark {
+                Color32::from_rgb(0x90, 0xCA, 0xF9)
+            } else {
+                Color32::from_rgb(0x0D, 0x47, 0xA1)
+            },
+        ),
+        "mp4" | "mkv" | "mov" | "avi" | "webm" => (
+            "VID",
+            if pal.is_dark {
+                Color32::from_rgb(0x3D, 0x22, 0x54)
+            } else {
+                Color32::from_rgb(0xEE, 0xDF, 0xFF)
+            },
+            if pal.is_dark {
+                Color32::from_rgb(0xCE, 0x93, 0xD8)
+            } else {
+                Color32::from_rgb(0x6A, 0x1B, 0x9A)
+            },
+        ),
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" => (
+            "AUD",
+            if pal.is_dark {
+                Color32::from_rgb(0x1A, 0x47, 0x3F)
+            } else {
+                Color32::from_rgb(0xD2, 0xF4, 0xEC)
+            },
+            if pal.is_dark {
+                Color32::from_rgb(0x80, 0xCB, 0xC4)
+            } else {
+                Color32::from_rgb(0x00, 0x69, 0x5C)
+            },
+        ),
+        "pdf" => ("PDF", pal.error_container, pal.error),
+        "zip" | "tar" | "gz" | "7z" | "rar" => ("ZIP", pal.warning_bg, pal.warning_fg),
+        "apk" => ("APK", pal.success_container, pal.success),
+        "doc" | "docx" | "txt" | "md" | "rtf" => ("DOC", pal.nav_active_bg, pal.primary),
+        _ => ("FILE", pal.bg_card_high, pal.text_muted),
+    };
+
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(40.0, 26.0), Sense::hover());
+    ui.painter().rect_filled(rect, Rounding::same(7.0), bg);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        FontId::monospace(10.0),
+        fg,
+    );
+}
+
+pub fn draw_indeterminate_bar(ui: &mut egui::Ui, pal: Palette, size: Vec2) {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, Rounding::same(size.y / 2.0), pal.bg_card_high);
+    let t = ui.ctx().input(|i| i.time) as f32;
+    let phase = (t * 0.9) % 1.0;
+    let seg_w = rect.width() * 0.32;
+    let start_x = rect.left() - seg_w + phase * (rect.width() + seg_w);
+    let seg = Rect::from_min_max(
+        pos2(start_x.max(rect.left()), rect.top()),
+        pos2((start_x + seg_w).min(rect.right()), rect.bottom()),
+    );
+    if seg.width() > 0.0 {
+        p.rect_filled(seg, Rounding::same(size.y / 2.0), pal.primary_container);
+    }
+    ui.ctx().request_repaint();
+}
+
+pub fn media_icon_btn(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    icon: MediaIcon,
+    primary: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let size = if primary {
+        Vec2::splat(38.0)
+    } else {
+        Vec2::splat(32.0)
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if primary {
+        if resp.hovered() {
+            pal.primary
+        } else {
+            pal.primary_container
+        }
+    } else if resp.hovered() {
+        pal.nav_active_bg
+    } else {
+        pal.bg_card_high
+    };
+    let fg = if primary {
+        if resp.hovered() && pal.is_dark {
+            Color32::BLACK
+        } else {
+            pal.on_primary_container
+        }
+    } else {
+        pal.text_primary
+    };
+
+    let p = ui.painter();
+    p.rect_filled(rect, Rounding::same(size.y / 2.0), fill);
+    if !primary {
+        p.rect_stroke(
+            rect,
+            Rounding::same(size.y / 2.0),
+            Stroke::new(1.0_f32, pal.border),
+        );
+    }
+
+    let c = rect.center();
+    let s = Stroke::new(1.8_f32, fg);
+    match icon {
+        MediaIcon::Prev => {
+            p.line_segment([pos2(c.x - 5.5, c.y - 5.5), pos2(c.x - 5.5, c.y + 5.5)], s);
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(c.x - 3.5, c.y),
+                    pos2(c.x + 5.5, c.y - 5.5),
+                    pos2(c.x + 5.5, c.y + 5.5),
+                ],
+                fg,
+                Stroke::NONE,
+            ));
+        }
+        MediaIcon::Play => {
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(c.x - 4.0, c.y - 6.5),
+                    pos2(c.x - 4.0, c.y + 6.5),
+                    pos2(c.x + 7.0, c.y),
+                ],
+                fg,
+                Stroke::NONE,
+            ));
+        }
+        MediaIcon::Pause => {
+            p.rect_filled(
+                Rect::from_center_size(pos2(c.x - 3.5, c.y), Vec2::new(3.8, 13.0)),
+                1.0,
+                fg,
+            );
+            p.rect_filled(
+                Rect::from_center_size(pos2(c.x + 3.5, c.y), Vec2::new(3.8, 13.0)),
+                1.0,
+                fg,
+            );
+        }
+        MediaIcon::Next => {
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(c.x - 5.5, c.y - 5.5),
+                    pos2(c.x - 5.5, c.y + 5.5),
+                    pos2(c.x + 3.5, c.y),
+                ],
+                fg,
+                Stroke::NONE,
+            ));
+            p.line_segment([pos2(c.x + 5.5, c.y - 5.5), pos2(c.x + 5.5, c.y + 5.5)], s);
+        }
+        MediaIcon::VolDown => {
+            draw_speaker(p, c - Vec2::new(3.0, 0.0), fg);
+            p.line_segment([pos2(c.x + 3.0, c.y), pos2(c.x + 8.0, c.y)], s);
+        }
+        MediaIcon::VolUp => {
+            draw_speaker(p, c - Vec2::new(3.0, 0.0), fg);
+            p.line_segment([pos2(c.x + 3.0, c.y), pos2(c.x + 8.5, c.y)], s);
+            p.line_segment([pos2(c.x + 5.75, c.y - 2.75), pos2(c.x + 5.75, c.y + 2.75)], s);
+        }
+        MediaIcon::Mute => {
+            draw_speaker(p, c - Vec2::new(3.0, 0.0), fg);
+            p.line_segment([pos2(c.x + 3.0, c.y - 2.8), pos2(c.x + 8.0, c.y + 2.8)], s);
+            p.line_segment([pos2(c.x + 8.0, c.y - 2.8), pos2(c.x + 3.0, c.y + 2.8)], s);
+        }
+    }
+
+    resp.on_hover_text(tooltip)
+}
+
+fn draw_speaker(p: &egui::Painter, c: Pos2, fg: Color32) {
+    p.rect_filled(
+        Rect::from_center_size(pos2(c.x - 3.5, c.y), Vec2::new(3.8, 5.0)),
+        0.5,
+        fg,
+    );
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            pos2(c.x - 2.2, c.y - 2.2),
+            pos2(c.x + 2.2, c.y - 5.5),
+            pos2(c.x + 2.2, c.y + 5.5),
+            pos2(c.x - 2.2, c.y + 2.2),
+        ],
+        fg,
+        Stroke::NONE,
+    ));
+}
+
+pub fn relative_age(ts: u64) -> String {
+    let diff = unix_now().saturating_sub(ts);
+    if diff < 10 {
+        "Just now".to_string()
+    } else if diff < 60 {
+        format!("{diff}s ago")
+    } else if diff < 3600 {
+        format!("{}m ago", diff / 60)
+    } else {
+        format!("{}h ago", diff / 3600)
+    }
+}
+
+pub fn truncate_middle(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars || max_chars < 6 {
+        return s.to_string();
+    }
+    let head_len = (max_chars - 1) * 2 / 3;
+    let tail_len = max_chars - 1 - head_len;
+    let head: String = s.chars().take(head_len).collect();
+    let tail: String = s.chars().skip(count - tail_len).collect();
+    format!("{head}…{tail}")
+}
+
+pub fn current_os_name() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "Linux"
+    } else if cfg!(target_os = "macos") {
+        "macOS"
+    } else {
+        "Windows"
+    }
+}
+
+pub fn is_invalid_lan_ip(ip: &str) -> bool {
+    let t = ip.trim();
+    t.is_empty() || t == "127.0.0.1" || t == "0.0.0.0" || t == "::1"
+}

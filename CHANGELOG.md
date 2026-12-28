@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [v1.0.7] - 2026-12-28
+
+### Added
+- **InkMD-inspired modular UI/UX overhaul (Desktop & Android):** Split monolithic `gui.rs` (2,641 lines) and `MainActivity.kt` (1,590 lines) into clean feature modules (`onboarding/`, `home/`, `connect/`, `files/`, `settings/`, `about/`, `core/`).
+- **Branded Splash Screens & 4-Step Welcome Onboarding:** Native Android 12+ `SplashScreen` API (`core-splashscreen:1.0.1`) + animated Compose/egui splash, interactive onboarding (Overview → Live 7-Theme Swatches → Firewall/Permissions → Pair First Device), and **Replay Welcome Tour** in About.
+- **Tabbed Settings & Dedicated About View:** Cleanly separated `Appearance`, `Connection`/`Device`, `Notifications`, `Transfers`/`Sync`, `Updates`, and offline `Changelog` views on both platforms.
+- **End-to-End Android Device Rename:** Custom phone name persisted in `Prefs`, editable with Reset-to-model, and live-synced to the paired PC over WebSocket (`device_info`).
+- **Android Quick Settings Tile:** One-tap `QuickClipboardTile` (`TileService`) to push clipboard straight to the paired PC (API 29+ guarded `Tile.subtitle`).
+- **Desktop Smart Firewall Check & Global Drop Overlay:** Auto-detects active Linux `ufw`/`firewalld` (no `sudo`) with 1-click copy command, plus full-window drag-and-drop overlay.
+
+### Fixed
+- **Desktop ANR / `"Unknown is not responding"` (Linux & Windows):** Moved `detect_lan_ip()` off the 250ms UI frame loop into a cached 15s background Tokio task, added `.with_app_id("LiteLink")` for Wayland/Hyprland window matching, and capped `pump_tray_events()` to 8 iterations/frame.
+- **QR Code Pairing & Scanning:** Crisp pure-white 4-module quiet zone with HiDPI integer pixel scaling on Desktop, loud `127.0.0.1` warning instead of unusable QR, dual URI support (`litelink://pair?...` and `http(s)://ip:port/?token=...`), **Paste QR Link** fallback, and clear M3 Snackbar errors on Android.
+
+---
+
 ## [v1.0.6] - 2026-12-28
 
 ### Fixed

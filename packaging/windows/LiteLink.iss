@@ -2,7 +2,7 @@
 ; Build locally: ISCC.exe /DMyAppVersion=1.0.5 packaging\windows\LiteLink.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.6"
+  #define MyAppVersion "1.0.7"
 #endif
 
 #define MyAppName "LiteLink"

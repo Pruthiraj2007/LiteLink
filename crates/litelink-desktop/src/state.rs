@@ -642,6 +642,10 @@ impl AppState {
     }
 
     pub fn lan_ip(&self) -> String {
+        self.with_lock(|d| d.lan_ip.clone())
+    }
+
+    pub fn refresh_lan_ip(&self) -> String {
         let ip = litelink_core::detect_lan_ip();
         self.with_lock(|d| d.lan_ip = ip.clone());
         ip
