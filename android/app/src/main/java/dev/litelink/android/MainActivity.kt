@@ -32,8 +32,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -76,8 +79,14 @@ class MainActivity : ComponentActivity() {
             var keepBg by remember { mutableStateOf(Prefs.keepRunningInBackground(this)) }
             var currentTab by remember { mutableStateOf(if (Prefs.loadPairedPc(this) != null) AppTab.Home else AppTab.Connect) }
             val servicePaired by LiteLinkService.pairedPc.collectAsState()
+            val servicePairedInitialized by LiteLinkService.pairedPcInitialized.collectAsState()
             var localPaired by remember { mutableStateOf(Prefs.loadPairedPc(this)) }
-            val paired = servicePaired ?: localPaired
+            val paired = if (servicePairedInitialized) servicePaired else localPaired
+            LaunchedEffect(servicePairedInitialized, servicePaired) {
+                if (servicePairedInitialized) {
+                    localPaired = servicePaired
+                }
+            }
             var manualIp by remember { mutableStateOf("") }
             var manualPort by remember { mutableStateOf("47890") }
             var laptopPin by remember { mutableStateOf("") }
@@ -232,13 +241,30 @@ class MainActivity : ComponentActivity() {
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Image(
-                                    painter = painterResource(id = R.mipmap.ic_launcher),
-                                    contentDescription = "LiteLink Logo",
+                                Box(
                                     modifier = Modifier
                                         .size(36.dp)
                                         .clip(RoundedCornerShape(10.dp))
-                                )
+                                        .background(
+                                            Brush.linearGradient(
+                                                colorStops = arrayOf(
+                                                    0.0f to Color(0xFF3B7BFF),
+                                                    0.55f to Color(0xFF1D56C9),
+                                                    1.0f to Color(0xFF0F3A96)
+                                                ),
+                                                start = Offset.Zero,
+                                                end = Offset.Infinite
+                                            )
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                                        contentDescription = "LiteLink Logo",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.requiredSize(58.dp)
+                                    )
+                                }
                                 Spacer(Modifier.width(10.dp))
                                 Column {
                                     Text("LiteLink", color = cs.onBackground, fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -431,7 +457,7 @@ class MainActivity : ComponentActivity() {
                                     val ip = manualIp.trim()
                                     val port = manualPort.toIntOrNull() ?: 47890
                                     if (ip.isEmpty()) {
-                                        statusBanner = "Enter your PC's IP address (shown in LiteLink on Windows)."
+                                        statusBanner = "Enter your PC's IP address (shown in LiteLink on your PC)."
                                     } else if (!isPairing) {
                                         scope.launch {
                                             statusBanner = "Checking $ip:$port…"
@@ -550,6 +576,7 @@ class MainActivity : ComponentActivity() {
                                 onUnpair = {
                                     Prefs.clearPairedPc(this@MainActivity)
                                     LiteLinkService.activeInstance?.disconnect()
+                                    LiteLinkService.notifyPairedPcUpdated(null)
                                     localPaired = null
                                     currentTab = AppTab.Connect
                                 }
@@ -719,7 +746,7 @@ private fun HomeTab(
                 Icon(Icons.Rounded.PhonelinkSetup, contentDescription = null, tint = cs.primary, modifier = Modifier.size(36.dp))
                 Text("Pair your PC in seconds", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = cs.onSurface)
                 Text(
-                    "Scan the QR code in LiteLink on Windows, or search for your PC on Wi-Fi.",
+                    "Scan the QR code in LiteLink on your PC, or search for your PC on Wi-Fi.",
                     fontSize = 13.5.sp,
                     color = cs.onSurfaceVariant
                 )

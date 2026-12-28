@@ -1,5 +1,6 @@
 package dev.litelink.android
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -133,6 +134,9 @@ class LiteLinkService : Service() {
         private val _pairedPc = MutableStateFlow<PairedPc?>(null)
         val pairedPc: StateFlow<PairedPc?> = _pairedPc
 
+        private val _pairedPcInitialized = MutableStateFlow(false)
+        val pairedPcInitialized: StateFlow<Boolean> = _pairedPcInitialized
+
         private val _lastError = MutableStateFlow<String?>(null)
         val lastError: StateFlow<String?> = _lastError
 
@@ -185,8 +189,12 @@ class LiteLinkService : Service() {
 
         fun notifyPairedPcUpdated(pc: PairedPc?) {
             _pairedPc.value = pc
+            _pairedPcInitialized.value = true
             if (pc != null) {
                 activeInstance?.reconnectNow()
+            } else {
+                _connected.value = false
+                _pcBattery.value = null
             }
         }
 
@@ -197,6 +205,8 @@ class LiteLinkService : Service() {
             runCatching {
                 val intent = Intent(ctx, LiteLinkService::class.java)
                 ctx.startForegroundService(intent)
+            }.onFailure { err ->
+                logEvent("Background sync start deferred: ${err.javaClass.simpleName}")
             }
         }
 
@@ -306,8 +316,12 @@ class LiteLinkService : Service() {
         super.onCreate()
         activeInstance = this
         _pairedPc.value = Prefs.loadPairedPc(this)
+        _pairedPcInitialized.value = true
         ensureChannel()
-        startForegroundWithType("Ready — searching for your PC")
+        if (!startForegroundWithType("Ready — searching for your PC")) {
+            stopSelf()
+            return
+        }
         acquireWifiLock()
 
         scope.launch { DiscoveryClient.broadcastLoop(applicationContext) }
@@ -317,6 +331,7 @@ class LiteLinkService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         _pairedPc.value = Prefs.loadPairedPc(this)
+        _pairedPcInitialized.value = true
         return if (Prefs.keepRunningInBackground(this)) START_STICKY else START_NOT_STICKY
     }
 
@@ -334,6 +349,7 @@ class LiteLinkService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         logEvent("Background sync paused by Android 15 timeout")
         closeWebSocket("FGS timeout")
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
 
@@ -349,14 +365,32 @@ class LiteLinkService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun startForegroundWithType(text: String) {
+    private fun startForegroundWithType(text: String): Boolean {
         val notif = buildStatusNotification(text)
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else {
             0
         }
-        ServiceCompat.startForeground(this, NOTIF_ID, notif, type)
+        return try {
+            ServiceCompat.startForeground(this, NOTIF_ID, notif, type)
+            true
+        } catch (e: SecurityException) {
+            logEvent("Foreground service blocked by system policy")
+            false
+        } catch (e: IllegalStateException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                e is ForegroundServiceStartNotAllowedException
+            ) {
+                logEvent("Foreground service not allowed in background")
+            } else {
+                logEvent("Foreground service start deferred: ${e.javaClass.simpleName}")
+            }
+            false
+        } catch (e: Exception) {
+            logEvent("Foreground service error: ${e.javaClass.simpleName}")
+            false
+        }
     }
 
     private fun acquireWifiLock() {
@@ -392,6 +426,7 @@ class LiteLinkService : Service() {
         _connected.value = false
         _pcBattery.value = null
         _pairedPc.value = null
+        _pairedPcInitialized.value = true
         _lastError.value = null
         cancelPairing()
         updateStatus("Unpaired — ready to connect")
@@ -664,6 +699,10 @@ class LiteLinkService : Service() {
                             withContext(Dispatchers.Main) { onError("Pairing ${statusJson.optString("status")} on ${pc.name}") }
                             return@launch
                         }
+                        "not_found" -> {
+                            withContext(Dispatchers.Main) { onError("Pairing session expired on ${pc.name}. Please try again.") }
+                            return@launch
+                        }
                     }
                 }
                 withContext(Dispatchers.Main) { onError("Pairing timed out after 90 seconds.") }
@@ -775,7 +814,11 @@ class LiteLinkService : Service() {
                 if (response?.code == 401) {
                     Prefs.clearPairedPc(this@LiteLinkService)
                     _pairedPc.value = null
+                    _pairedPcInitialized.value = true
+                    _pcBattery.value = null
                     _lastError.value = "Pairing was revoked on PC. Please pair again."
+                    updateStatus("Unpaired — please pair again")
+                    logEvent("Pairing was revoked on PC")
                 } else {
                     _lastError.value = "Cannot reach ${pc.ip}:${pc.port} — check same Wi-Fi & Private network"
                 }
@@ -826,7 +869,9 @@ class LiteLinkService : Service() {
                 }
             }
             "dismiss_notification" -> {
-                NotificationMirrorService.instance?.cancelNotification(msg.optString("id"))
+                runCatching {
+                    NotificationMirrorService.instance?.cancelNotification(msg.optString("id"))
+                }
             }
             "ring_phone" -> {
                 logEvent("Ring triggered by PC")
@@ -1065,8 +1110,10 @@ class LiteLinkService : Service() {
     }
 
     private fun dispatchMediaKey(am: AudioManager, code: Int) {
-        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
-        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        runCatching {
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        }
     }
 
     private fun ensureChannel() {
