@@ -4,31 +4,38 @@
 
 | Version | Supported |
 | :--- | :--- |
-| `0.4.x` | Yes |
-| `0.3.x` | Security fixes only |
-| `< 0.3.0` | No |
+| `1.0.x` | Yes |
+| `0.5.x` | Security fixes only |
+| `< 0.5.0` | No |
+
+---
 
 ## Security Architecture
 
 LiteLink is built for **trusted local Wi-Fi networks** with defense-in-depth protections:
 
-- **Per-device persistent authentication:** Each paired phone receives a unique cryptographically random **192-bit token** (`config.json`). Every `/api/*` endpoint (except discovery `/api/info` and pairing handshakes) and `/ws` requires a valid token checked with **constant-time comparison** (`constant_time_eq`).
-- **Rotatable QR pairing token:** Clicking **Refresh QR** invalidates the previous QR secret immediately. Unpairing a device revokes its token and disconnects its WebSocket session.
+- **Per-device persistent authentication:** Each paired phone receives a unique cryptographically random **192-bit token** stored in `config.json`. Authenticated `/api/*` endpoints and `/ws` verify tokens with **constant-time comparison** (`constant_time_eq`).
+- **Hardened pairing & PIN flows:** QR tokens are rotatable, 6-digit PINs are cryptographically generated with TTL, per-IP/global rate limiting, and lockout/rotation on repeated failures or success. Pending pairing requests expire after `300s`.
 - **Path-traversal & filename hardening:** Uploaded filenames are sanitized (`sanitize_filename`) to strip directory separators, control characters, invalid Windows characters, and reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1–9`, `LPT1–9`), and never overwrite existing files (`unique_destination_path`).
-- **Loopback-only window focus endpoint:** `/api/internal/show` strictly rejects non-loopback callers (`403 Forbidden`).
-- **Bounded memory caps:** Clipboard payloads are capped at `512 KB`, and file uploads/downloads stream with a constant `64 KB` buffer to prevent memory exhaustion on large files.
-- **Zero telemetry / zero cloud:** All data travels directly between your own devices over your local network.
+- **Loopback-only control endpoints:** `/api/internal/show` and `/api/internal/handoff` strictly reject non-loopback callers (`403 Forbidden`). `/api/internal/handoff` only acts when the running process is in `--headless` mode (`409 Conflict` for GUI instances).
+- **Scoped body limits & constant streaming:** Pairing JSON is capped at `64 KB`, clipboard payloads at `512 KB`, and file uploads/downloads stream with a constant `64 KB` buffer.
+- **Release integrity:** Desktop updater verifies `SHA256SUMS.txt` over HTTPS before launching any downloaded installer; Android release APKs require explicit signing keys.
+- **Zero telemetry / zero cloud:** All data travels directly between your own devices over local Wi-Fi.
 
-## Known Limitations (v0.4.x)
+---
 
-- Traffic between your phone and PC currently uses **plain HTTP/WS** on your local Wi-Fi network. **Use LiteLink only on trusted private networks.** Self-signed TLS (HTTPS/WSS) with certificate fingerprint pinning inside the QR code is planned on [docs/ROADMAP.md](docs/ROADMAP.md).
-- Debug Android builds generated in CI use ephemeral debug signing keys; do not distribute unsigned debug APKs publicly.
+## Known Limitations
+
+- Traffic between your phone and PC currently uses **plain HTTP/WS** on local Wi-Fi. **Use LiteLink only on trusted private networks.** Self-signed TLS (HTTPS/WSS) with QR fingerprint pinning is planned in [docs/ROADMAP.md](docs/ROADMAP.md).
+
+---
 
 ## Reporting a Vulnerability
 
 Please **do not** open a public GitHub issue for security vulnerabilities.
 
 Instead, email **pruthirajlenka.rion@gmail.com** with:
+
 - A clear description of the issue and affected version
 - Steps to reproduce or proof of concept
 - Potential impact
