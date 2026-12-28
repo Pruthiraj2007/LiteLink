@@ -40,8 +40,8 @@ Section: net
 Priority: optional
 Architecture: amd64
 Maintainer: Pruthiraj Lenka <pruthirajlenka.rion@gmail.com>
-Depends: libc6, libgtk-3-0, libglib2.0-0, libxdo3, libayatana-appindicator3-1, libxkbcommon0, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libx11-6
-Recommends: libnotify-bin, playerctl, bluez, wl-clipboard | xclip
+Depends: libc6, libgtk-3-0, libglib2.0-0, libayatana-appindicator3-1, libxkbcommon0, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libx11-6
+Recommends: libnotify-bin, playerctl, bluez, wl-clipboard | xclip, wtype | ydotool
 Homepage: https://github.com/Pruthiraj2007/LiteLink
 Description: Ultra-lightweight phone-to-PC ecosystem built in Rust
  Connects Android phones to Linux/Windows desktops with instant QR pairing,

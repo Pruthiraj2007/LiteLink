@@ -61,10 +61,34 @@ if [[ -t 0 && "${1:-}" != "--yes" ]]; then
   HEADLESS_SVC="${HEADLESS_SVC:-n}"
 fi
 
-echo "[1/4] Stopping any running LiteLink instance..."
+echo "[1/5] Checking system library compatibility..."
+if command -v ldd >/dev/null 2>&1; then
+  MISSING_LIBS="$(ldd "${BIN_SRC}" 2>/dev/null | awk '/not found/ {print $1}' | sort -u || true)"
+  if [[ -n "${MISSING_LIBS}" ]]; then
+    echo ""
+    echo "Warning: missing shared libraries required by litelink-desktop:"
+    echo "${MISSING_LIBS}" | sed 's/^/  - /'
+    echo ""
+    echo "Install them for your distro, then re-run this installer:"
+    echo "  Arch / Omarchy:  sudo pacman -S gtk3 libayatana-appindicator libxkbcommon libxcb"
+    echo "  Debian / Ubuntu: sudo apt install libgtk-3-0 libayatana-appindicator3-1 libxkbcommon0 libxcb-render0 libxcb-shape0 libxcb-xfixes0"
+    echo "  Fedora:          sudo dnf install gtk3 libayatana-appindicator-gtk3 libxkbcommon libxcb"
+    echo ""
+    if [[ -t 0 && "${1:-}" != "--force" ]]; then
+      read -r -p "Continue installing anyway? [y/N] " CONT
+      if [[ ! "${CONT:-n}" =~ ^[Yy]$ ]]; then
+        exit 1
+      fi
+    elif [[ "${1:-}" != "--force" ]]; then
+      exit 1
+    fi
+  fi
+fi
+
+echo "[2/5] Stopping any running LiteLink instance..."
 pkill -x "${BIN_NAME}" >/dev/null 2>&1 || true
 
-echo "[2/4] Installing binary & icon to ${PREFIX}..."
+echo "[3/5] Installing binary & icon to ${PREFIX}..."
 mkdir -p "${BIN_DIR}" "${ICON_DIR}" "${APP_DIR}"
 install -m 755 "${BIN_SRC}" "${BIN_DIR}/${BIN_NAME}"
 if [[ -f "${SCRIPT_DIR}/litelink.png" ]]; then
@@ -73,13 +97,13 @@ elif [[ -f "${REPO_ROOT}/assets/logo-256.png" ]]; then
   install -m 644 "${REPO_ROOT}/assets/logo-256.png" "${ICON_DIR}/litelink.png"
 fi
 
-echo "[3/4] Installing desktop launcher..."
+echo "[4/5] Installing desktop launcher..."
 sed "s|Exec=litelink-desktop|Exec=${BIN_DIR}/${BIN_NAME}|" \
   "${SCRIPT_DIR}/litelink.desktop" > "${APP_DIR}/litelink.desktop"
 chmod 644 "${APP_DIR}/litelink.desktop"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${APP_DIR}" || true
 
-echo "[4/4] Configuring optional startup..."
+echo "[5/5] Configuring optional startup..."
 if [[ "${AUTOSTART}" =~ ^[Yy]$ ]]; then
   mkdir -p "${AUTOSTART_DIR}"
   cp "${APP_DIR}/litelink.desktop" "${AUTOSTART_DIR}/litelink.desktop"
@@ -97,6 +121,7 @@ echo "  Binary:    ${BIN_DIR}/${BIN_NAME}"
 echo "  Launcher:  ${APP_DIR}/litelink.desktop"
 echo "  Uninstall: ${SCRIPT_DIR}/install.sh --uninstall"
 echo ""
-echo "Tip (optional tools for full Linux integration):"
+echo "Tip (optional tools for full Linux / Wayland integration):"
 echo "  playerctl (media control)  •  libnotify-bin (notifications)  •  bluez (Bluetooth)"
+echo "  Wayland: wl-clipboard (clipboard)  •  wtype / ydotool (optional input automation)"
 echo ""

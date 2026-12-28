@@ -135,7 +135,7 @@ cargo build --release -p litelink-desktop
 # Install build dependencies (Debian/Ubuntu)
 sudo apt install -y build-essential pkg-config libgtk-3-dev libxcb-render0-dev \
   libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev \
-  libssl-dev libdbus-1-dev libayatana-appindicator3-dev libxdo-dev libnotify-bin
+  libssl-dev libdbus-1-dev libayatana-appindicator3-dev libnotify-bin
 
 # Build & run interactive Setup Wizard
 cargo build --release -p litelink-desktop
