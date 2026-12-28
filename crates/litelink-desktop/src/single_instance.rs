@@ -81,13 +81,16 @@ pub fn take_show_request() -> bool {
     SHOW_REQUESTED.swap(false, Ordering::Relaxed)
 }
 
-fn ping_existing_instance(port: u16) {
+fn loopback_request(port: u16, method: &str, path: &str) -> Option<String> {
     use std::io::{Read, Write};
     use std::net::{Shutdown, SocketAddr, TcpStream};
     use std::time::Duration;
 
-    let Ok(addr) = format!("127.0.0.1:{port}").parse::<SocketAddr>() else {
-        return;
+    let addr = format!("127.0.0.1:{port}").parse::<SocketAddr>().ok()?;
+    let extra_header = if method == "POST" {
+        "Content-Length: 0\r\n"
+    } else {
+        ""
     };
 
     // Retry briefly in case the existing instance is still finishing HTTP bind.
@@ -96,20 +99,57 @@ fn ping_existing_instance(port: u16) {
             let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
             let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
             let req = format!(
-                "GET /api/internal/show HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra_header}Connection: close\r\n\r\n"
             );
             if stream.write_all(req.as_bytes()).is_ok() {
                 let _ = stream.flush();
                 let _ = stream.shutdown(Shutdown::Write);
-                let mut buf = [0u8; 256];
-                let _ = stream.read(&mut buf);
-                return;
+                let mut resp = String::new();
+                let _ = stream.take(4096).read_to_string(&mut resp);
+                return Some(resp);
             }
         }
         if attempt < 2 {
             std::thread::sleep(Duration::from_millis(120));
         }
     }
+    None
+}
+
+fn parse_show_response_mode(raw: &str) -> Option<String> {
+    let body = raw
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b)
+        .unwrap_or("")
+        .trim();
+    if body.is_empty() {
+        return None;
+    }
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
+        if let Some(mode) = val.get("mode").and_then(|v| v.as_str()) {
+            return Some(mode.trim().to_ascii_lowercase());
+        }
+    }
+    if let (Some(start), Some(end)) = (body.find('{'), body.rfind('}')) {
+        if start < end {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body[start..=end]) {
+                if let Some(mode) = val.get("mode").and_then(|v| v.as_str()) {
+                    return Some(mode.trim().to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn ping_existing_instance(port: u16) -> Option<String> {
+    let resp = loopback_request(port, "GET", "/api/internal/show")?;
+    parse_show_response_mode(&resp)
+}
+
+#[cfg(target_os = "linux")]
+fn request_headless_handoff(port: u16) {
+    let _ = loopback_request(port, "POST", "/api/internal/handoff");
 }
 
 #[cfg(target_os = "windows")]
@@ -141,7 +181,7 @@ mod win_single {
         }
     }
 
-    pub fn acquire_or_focus(port: u16) -> Option<InstanceGuard> {
+    pub fn acquire_or_focus(port: u16, is_headless: bool) -> Option<InstanceGuard> {
         let name: Vec<u16> = "Local\\LiteLinkDesktopSingleInstance\0"
             .encode_utf16()
             .collect();
@@ -154,7 +194,9 @@ mod win_single {
             unsafe {
                 let _ = CloseHandle(handle);
             }
-            super::ping_existing_instance(port);
+            if !is_headless {
+                let _ = super::ping_existing_instance(port);
+            }
             return None;
         }
         Some(InstanceGuard(handle))
@@ -201,13 +243,22 @@ mod linux_single {
         PathBuf::from(format!("/tmp/litelink-{user}.lock"))
     }
 
-    pub fn acquire_or_focus(port: u16) -> Option<InstanceGuard> {
+    fn write_lock_mode(file: &mut File, is_headless: bool) {
+        use std::io::{Seek, SeekFrom, Write};
+        let mode = if is_headless { "headless\n" } else { "gui\n" };
+        let _ = file.set_len(0);
+        let _ = file.seek(SeekFrom::Start(0));
+        let _ = file.write_all(mode.as_bytes());
+        let _ = file.flush();
+    }
+
+    pub fn acquire_or_focus(port: u16, is_headless: bool) -> Option<InstanceGuard> {
         let lock_path = lock_file_path();
         if let Some(parent) = lock_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
 
-        let file = match OpenOptions::new()
+        let mut file = match OpenOptions::new()
             .create(true)
             .read(true)
             .write(true)
@@ -230,21 +281,40 @@ mod linux_single {
 
         let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
         if rc != 0 {
-            super::ping_existing_instance(port);
+            if is_headless {
+                return None;
+            }
+            let mode = super::ping_existing_instance(port);
+            if mode.as_deref() != Some("headless") {
+                return None;
+            }
+
+            // Existing instance is headless: ask it to exit cleanly (code 0)
+            // and wait up to 2s (50ms poll) to acquire the lock and open GUI.
+            super::request_headless_handoff(port);
+            for _ in 0..40 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
+                    write_lock_mode(&mut file, false);
+                    return Some(InstanceGuard { _file: file });
+                }
+            }
+            eprintln!("[litelink] Timed out waiting for headless instance handoff.");
             return None;
         }
 
+        write_lock_mode(&mut file, is_headless);
         Some(InstanceGuard { _file: file })
     }
 }
 
 #[cfg(target_os = "linux")]
-pub use linux_single::{acquire_or_focus, InstanceGuard};
+pub use linux_single::acquire_or_focus;
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub struct InstanceGuard;
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-pub fn acquire_or_focus(_port: u16) -> Option<InstanceGuard> {
+pub fn acquire_or_focus(_port: u16, _is_headless: bool) -> Option<InstanceGuard> {
     Some(InstanceGuard)
 }

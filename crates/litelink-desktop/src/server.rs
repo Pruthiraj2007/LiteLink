@@ -58,6 +58,7 @@ pub async fn run_server(state: AppState) -> Result<()> {
         .route("/", get(root_info_handler))
         .route("/api/info", get(root_info_handler))
         .route("/api/internal/show", get(internal_show_handler))
+        .route("/api/internal/handoff", post(internal_handoff_handler))
         .route("/api/pair/status/:request_id", get(pair_status_handler))
         .route("/api/status", get(status_handler))
         .route("/api/files", get(list_files_handler))
@@ -82,12 +83,45 @@ pub async fn run_server(state: AppState) -> Result<()> {
 
 /// Loopback-only endpoint used by the single-instance guard to pop the existing
 /// window back up from the system tray when the user relaunches LiteLink.
-async fn internal_show_handler(ConnectInfo(addr): ConnectInfo<SocketAddr>) -> StatusCode {
+/// Reports whether the running instance is in `"headless"` or `"gui"` mode.
+async fn internal_show_handler(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+) -> Response {
     if !addr.ip().is_loopback() {
-        return StatusCode::FORBIDDEN;
+        return StatusCode::FORBIDDEN.into_response();
     }
-    crate::single_instance::request_show();
-    StatusCode::OK
+    let is_headless = state.is_headless();
+    if !is_headless {
+        crate::single_instance::request_show();
+    }
+    let mode = if is_headless { "headless" } else { "gui" };
+    (StatusCode::OK, Json(serde_json::json!({ "mode": mode }))).into_response()
+}
+
+/// Loopback-only endpoint used when a GUI launch replaces a running headless instance.
+/// Signals the headless main loop to exit with code 0 so systemd `Restart=on-failure`
+/// does not respawn it while the GUI acquires the single-instance lock.
+async fn internal_handoff_handler(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+) -> Response {
+    if !addr.ip().is_loopback() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !state.is_headless() {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "ok": false, "mode": "gui" })),
+        )
+            .into_response();
+    }
+    state.trigger_handoff();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "mode": "headless" })),
+    )
+        .into_response()
 }
 
 async fn root_info_handler(State(state): State<AppState>) -> Json<serde_json::Value> {

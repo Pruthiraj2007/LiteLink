@@ -22,16 +22,18 @@ use state::AppState;
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    #[cfg_attr(not(feature = "gui"), allow(unused_variables))]
     let force_headless = args.iter().any(|a| a == "--headless");
+    let is_headless = !cfg!(feature = "gui") || force_headless;
 
     let state = AppState::load_or_init()?;
+    state.set_headless(is_headless);
     let port = state.config().port;
 
     // Enforce a single running desktop instance: if LiteLink is already open
     // in the system tray, focus it instead of spawning duplicate processes
-    // that conflict on port 47890 and mismatch QR tokens!
-    let _instance_guard = match single_instance::acquire_or_focus(port) {
+    // that conflict on port 47890 and mismatch QR tokens. If a headless service
+    // is running and the user launches the GUI, hand off gracefully.
+    let _instance_guard = match single_instance::acquire_or_focus(port, is_headless) {
         Some(guard) => guard,
         None => return Ok(()),
     };
@@ -117,8 +119,15 @@ fn main() -> Result<()> {
         litelink_core::DISCOVERY_PORT
     );
     rt.block_on(async {
-        let _ = tokio::signal::ctrl_c().await;
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = state.wait_for_handoff() => {
+                println!("LiteLink headless instance handing off to GUI.");
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
     });
+    drop(rt);
     Ok(())
 }
 
