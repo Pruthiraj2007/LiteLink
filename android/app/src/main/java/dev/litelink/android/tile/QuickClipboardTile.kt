@@ -38,7 +38,9 @@ class QuickClipboardTile : TileService() {
         if (pushed) {
             qsTile?.let { tile ->
                 tile.state = Tile.STATE_ACTIVE
-                tile.subtitle = "Sent to ${paired.name}"
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    tile.subtitle = "Sent to ${paired.name}"
+                }
                 tile.updateTile()
             }
             Toast.makeText(this, "Clipboard sent to ${paired.name}", Toast.LENGTH_SHORT).show()
