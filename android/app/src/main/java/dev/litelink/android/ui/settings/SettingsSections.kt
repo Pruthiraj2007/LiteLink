@@ -1,0 +1,480 @@
+package dev.litelink.android.ui.settings
+
+import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.litelink.android.AndroidUpdateState
+import dev.litelink.android.BuildConfig
+import dev.litelink.android.GitHubUpdater
+import dev.litelink.android.LITELINK_THEMES
+import dev.litelink.android.LiteLinkColors
+import dev.litelink.android.MirroredNotifItem
+import dev.litelink.android.Prefs
+import dev.litelink.android.core.ChangelogData
+
+@Composable
+fun AppearanceSection(
+    themeMode: String,
+    onSelectTheme: (String) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Theme Palette", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onSurface)
+            Text("Tap any swatch to apply live across LiteLink.", fontSize = 12.sp, color = cs.onSurfaceVariant)
+            LITELINK_THEMES.chunked(2).forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    rowItems.forEach { opt ->
+                        val selected = themeMode == opt.id
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (selected) cs.primaryContainer else cs.surfaceContainerHigh)
+                                .border(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) cs.primary else cs.outlineVariant,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable { onSelectTheme(opt.id) }
+                                .padding(horizontal = 12.dp, vertical = 12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(opt.swatchBg)
+                                    .border(3.dp, opt.swatchAccent, CircleShape)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    opt.label.split(" ").first(),
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) cs.onPrimaryContainer else cs.onSurface,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    if (opt.isDark) "Dark" else "Light",
+                                    fontSize = 11.sp,
+                                    color = if (selected) cs.onPrimaryContainer.copy(alpha = 0.8f) else cs.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DeviceSection(
+    deviceName: String,
+    hasCustomName: Boolean,
+    hasPairedPc: Boolean,
+    onSaveDeviceName: (String) -> Unit,
+    onResetDeviceName: () -> Unit,
+    onRequestPerms: () -> Unit,
+    onUnpair: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var draftName by remember(deviceName) { mutableStateOf(deviceName) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    if (showRenameDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showRenameDialog = false
+                validationError = null
+            },
+            title = { Text("Rename This Phone") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Updates immediately on your paired PC without re-pairing.",
+                        fontSize = 12.5.sp,
+                        color = cs.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = draftName,
+                        onValueChange = {
+                            draftName = it.take(Prefs.MAX_DEVICE_NAME_LEN)
+                            validationError = null
+                        },
+                        singleLine = true,
+                        isError = validationError != null,
+                        placeholder = { Text(Build.MODEL) },
+                        supportingText = {
+                            Text(
+                                validationError
+                                    ?: "${draftName.trim().length}/${Prefs.MAX_DEVICE_NAME_LEN} chars • Model: ${Build.MODEL}"
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (hasCustomName) {
+                        TextButton(
+                            onClick = {
+                                showRenameDialog = false
+                                validationError = null
+                                onResetDeviceName()
+                            },
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Reset to ${Build.MODEL}")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleaned = draftName.trim()
+                        if (cleaned.isBlank()) {
+                            validationError = "Device name cannot be blank"
+                        } else {
+                            showRenameDialog = false
+                            validationError = null
+                            onSaveDeviceName(cleaned)
+                        }
+                    }
+                ) {
+                    Text("Save & Sync")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showRenameDialog = false
+                        validationError = null
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Device Name", fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+                    Text(
+                        if (hasCustomName) "$deviceName (default: ${Build.MODEL})" else "$deviceName (default model)",
+                        fontSize = 12.sp,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+                FilledTonalButton(
+                    onClick = {
+                        draftName = deviceName
+                        validationError = null
+                        showRenameDialog = true
+                    },
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Rename")
+                }
+            }
+            HorizontalDivider(color = cs.outlineVariant)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Runtime Permissions", fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+                    Text("Notifications & Bluetooth discovery", fontSize = 12.sp, color = cs.onSurfaceVariant)
+                }
+                TextButton(onClick = onRequestPerms) { Text("Grant") }
+            }
+            if (hasPairedPc) {
+                HorizontalDivider(color = cs.outlineVariant)
+                TextButton(onClick = onUnpair, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = cs.error)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Unpair PC", color = cs.error)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NotificationsSection(
+    notifGranted: Boolean,
+    hasPairedPc: Boolean,
+    mirroredNotifs: List<MirroredNotifItem>,
+    onOpenNotifSettings: () -> Unit,
+    onOpenAppDetails: () -> Unit,
+    onSendTestNotif: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Notification Access", fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+                    Text(
+                        if (notifGranted) "Mirroring active" else "Required to mirror alerts to PC",
+                        fontSize = 12.sp,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+                FilledTonalButton(onClick = onOpenNotifSettings) {
+                    Text(if (notifGranted) "Manage" else "Enable")
+                }
+            }
+            if (hasPairedPc) {
+                OutlinedButton(onClick = onSendTestNotif, shape = RoundedCornerShape(10.dp)) {
+                    Text("Send Test Notification to PC", fontSize = 12.sp)
+                }
+            }
+            if (!notifGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Text(
+                    "Android 13+ tip: if Notification Access is greyed out (Restricted setting), open App Info → ⋮ menu → Allow restricted settings.",
+                    fontSize = 11.5.sp,
+                    color = cs.onSurfaceVariant
+                )
+                TextButton(onClick = onOpenAppDetails, contentPadding = PaddingValues(0.dp)) {
+                    Text("Open App Info", fontSize = 12.sp)
+                }
+            }
+        }
+    }
+
+    if (mirroredNotifs.isNotEmpty()) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Recent Mirrored Alerts", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = cs.onSurface)
+                mirroredNotifs.take(6).forEach { n ->
+                    Column {
+                        Text("${n.app} • ${n.title}", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = cs.onSurface)
+                        Text(n.body.take(120), fontSize = 11.5.sp, color = cs.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SyncSection(
+    keepBg: Boolean,
+    batteryUnrestricted: Boolean,
+    onToggleKeepBg: (Boolean) -> Unit,
+    onRequestBatteryOptimization: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Keep Running in Background", fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+                    Text(
+                        if (keepBg) "Stays active after swiping app away" else "Stops service cleanly when app is closed",
+                        fontSize = 12.sp,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+                Switch(checked = keepBg, onCheckedChange = onToggleKeepBg)
+            }
+            HorizontalDivider(color = cs.outlineVariant)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Background Sync Reliability", fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+                    Text(
+                        if (batteryUnrestricted) "Battery optimization disabled — stays connected screen-off."
+                        else "Allow unrestricted battery usage so Android doesn't pause sync.",
+                        fontSize = 12.sp,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                if (batteryUnrestricted) {
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = "Unrestricted", tint = cs.primary)
+                } else {
+                    FilledTonalButton(onClick = onRequestBatteryOptimization, shape = RoundedCornerShape(10.dp)) {
+                        Text("Allow")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun UpdatesSection(
+    updateState: AndroidUpdateState,
+    onCheckUpdate: () -> Unit,
+    onOpenUrl: (String) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Software Updates", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onSurface)
+                Text("v${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = cs.primary, fontWeight = FontWeight.SemiBold)
+            }
+            when (updateState) {
+                AndroidUpdateState.Idle -> {
+                    Text("Checks GitHub Releases for newer signed LiteLink APKs.", fontSize = 12.sp, color = cs.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onCheckUpdate, shape = RoundedCornerShape(10.dp)) { Text("Check for Updates") }
+                        OutlinedButton(onClick = { onOpenUrl(GitHubUpdater.RELEASES_URL) }, shape = RoundedCornerShape(10.dp)) { Text("Releases") }
+                    }
+                }
+                AndroidUpdateState.Checking -> {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("Checking GitHub Releases…", fontSize = 12.5.sp, color = cs.primary)
+                    }
+                }
+                is AndroidUpdateState.UpToDate -> {
+                    Text("You're on the latest version (v${updateState.version}).", fontSize = 12.5.sp, color = cs.onSurfaceVariant)
+                    OutlinedButton(onClick = onCheckUpdate, shape = RoundedCornerShape(10.dp)) { Text("Check Again") }
+                }
+                is AndroidUpdateState.Available -> {
+                    Text("New version available: v${updateState.version}", fontWeight = FontWeight.SemiBold, color = LiteLinkColors.AccentAmber)
+                    if (updateState.notes.isNotBlank()) Text(updateState.notes, fontSize = 12.sp, color = cs.onSurfaceVariant)
+                    Button(onClick = { onOpenUrl(updateState.pageUrl) }, shape = RoundedCornerShape(10.dp)) { Text("Download v${updateState.version}") }
+                }
+                is AndroidUpdateState.Error -> {
+                    Text(updateState.message, fontSize = 12.sp, color = cs.error)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onCheckUpdate, shape = RoundedCornerShape(10.dp)) { Text("Retry") }
+                        Button(onClick = { onOpenUrl(GitHubUpdater.RELEASES_URL) }, shape = RoundedCornerShape(10.dp)) { Text("Releases") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ChangelogSection() {
+    val cs = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ChangelogData.entries.forEach { entry ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(entry.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = cs.onSurface)
+                        Text("v${entry.version}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = cs.primary)
+                    }
+                    entry.highlights.forEach { line ->
+                        Text("• $line", fontSize = 12.5.sp, color = cs.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,110 @@
+package dev.litelink.android.ui.settings
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import dev.litelink.android.AndroidUpdateState
+import dev.litelink.android.MirroredNotifItem
+
+enum class SettingsTab(val label: String) {
+    Appearance("Appearance"),
+    Device("Device"),
+    Notifications("Notifications"),
+    Sync("Sync"),
+    Updates("Updates"),
+    Changelog("Changelog")
+}
+
+@Composable
+fun SettingsScreen(
+    themeMode: String,
+    keepBg: Boolean,
+    deviceName: String,
+    hasCustomName: Boolean,
+    notifGranted: Boolean,
+    batteryUnrestricted: Boolean,
+    hasPairedPc: Boolean,
+    updateState: AndroidUpdateState,
+    mirroredNotifs: List<MirroredNotifItem>,
+    onSelectTheme: (String) -> Unit,
+    onToggleKeepBg: (Boolean) -> Unit,
+    onSaveDeviceName: (String) -> Unit,
+    onResetDeviceName: () -> Unit,
+    onSendTestNotif: () -> Unit,
+    onOpenNotifSettings: () -> Unit,
+    onOpenAppDetails: () -> Unit,
+    onRequestBatteryOptimization: () -> Unit,
+    onRequestPerms: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onUnpair: () -> Unit
+) {
+    var activeTab by remember { mutableStateOf(SettingsTab.Appearance) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        SettingsTab.entries.forEach { tab ->
+            FilterChip(
+                selected = activeTab == tab,
+                onClick = { activeTab = tab },
+                label = { Text(tab.label) }
+            )
+        }
+    }
+
+    when (activeTab) {
+        SettingsTab.Appearance -> AppearanceSection(
+            themeMode = themeMode,
+            onSelectTheme = onSelectTheme
+        )
+
+        SettingsTab.Device -> DeviceSection(
+            deviceName = deviceName,
+            hasCustomName = hasCustomName,
+            hasPairedPc = hasPairedPc,
+            onSaveDeviceName = onSaveDeviceName,
+            onResetDeviceName = onResetDeviceName,
+            onRequestPerms = onRequestPerms,
+            onUnpair = onUnpair
+        )
+
+        SettingsTab.Notifications -> NotificationsSection(
+            notifGranted = notifGranted,
+            hasPairedPc = hasPairedPc,
+            mirroredNotifs = mirroredNotifs,
+            onOpenNotifSettings = onOpenNotifSettings,
+            onOpenAppDetails = onOpenAppDetails,
+            onSendTestNotif = onSendTestNotif
+        )
+
+        SettingsTab.Sync -> SyncSection(
+            keepBg = keepBg,
+            batteryUnrestricted = batteryUnrestricted,
+            onToggleKeepBg = onToggleKeepBg,
+            onRequestBatteryOptimization = onRequestBatteryOptimization
+        )
+
+        SettingsTab.Updates -> UpdatesSection(
+            updateState = updateState,
+            onCheckUpdate = onCheckUpdate,
+            onOpenUrl = onOpenUrl
+        )
+
+        SettingsTab.Changelog -> ChangelogSection()
+    }
+}
