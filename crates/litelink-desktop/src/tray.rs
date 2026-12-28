@@ -106,38 +106,8 @@ pub fn pump_tray_events() {
     }
 }
 
-/// Generate a crisp 32×32 Warm Cobalt + Amber LiteLink icon in memory (no asset file needed).
+/// Embedded studio-grade 32×32 RGBA LiteLink icon (shared with the window icon).
 fn build_tray_icon() -> Option<Icon> {
-    const W: u32 = 32;
-    const H: u32 = 32;
-    let mut rgba = Vec::with_capacity((W * H * 4) as usize);
-
-    for y in 0..H {
-        for x in 0..W {
-            let corner = (x < 2 || x >= W - 2) && (y < 2 || y >= H - 2);
-            if corner {
-                rgba.extend_from_slice(&[0, 0, 0, 0]);
-                continue;
-            }
-            let dx = x as f32 - 15.5;
-            let dy = y as f32 - 15.5;
-            let r_dot = ((x as f32 - 23.0).powi(2) + (y as f32 - 8.5).powi(2)).sqrt();
-            let dist = (dx * dx + dy * dy).sqrt();
-            let on_link = dist >= 6.0 && dist <= 9.6;
-            let on_bar = (y >= 14 && y <= 17) && (x >= 11 && x <= 20);
-            if r_dot < 3.4 {
-                rgba.extend_from_slice(&[0xE0, 0x7A, 0x2B, 255]); // Warm Amber dot
-            } else if on_link || on_bar {
-                rgba.extend_from_slice(&[248, 250, 255, 255]);
-            } else {
-                let t = y as f32 / (H - 1) as f32;
-                let r = (0x3B as f32 * (1.0 - t) + 0x0F as f32 * t) as u8;
-                let g = (0x7B as f32 * (1.0 - t) + 0x3A as f32 * t) as u8;
-                let b = (0xFF as f32 * (1.0 - t) + 0x96 as f32 * t) as u8;
-                rgba.extend_from_slice(&[r, g, b, 255]);
-            }
-        }
-    }
-
-    Icon::from_rgba(rgba, W, H).ok()
+    let rgba = include_bytes!("../../../assets/logo-32.rgba").to_vec();
+    Icon::from_rgba(rgba, 32, 32).ok()
 }

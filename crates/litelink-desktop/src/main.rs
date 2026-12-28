@@ -72,11 +72,17 @@ fn main() -> Result<()> {
         let tray = tray::TrayHandle::init(state.clone());
         let tray_signals = tray.as_ref().map(|t| t.signals.clone());
 
+        let app_icon = eframe::egui::IconData {
+            rgba: include_bytes!("../../../assets/logo-32.rgba").to_vec(),
+            width: 32,
+            height: 32,
+        };
         let options = eframe::NativeOptions {
             viewport: eframe::egui::ViewportBuilder::default()
                 .with_inner_size([960.0, 640.0])
                 .with_min_inner_size([760.0, 520.0])
-                .with_title("LiteLink"),
+                .with_title("LiteLink")
+                .with_icon(app_icon),
             ..Default::default()
         };
         let app_state = state.clone();
