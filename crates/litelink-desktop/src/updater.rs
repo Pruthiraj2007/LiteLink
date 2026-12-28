@@ -117,16 +117,32 @@ impl UpdaterHandle {
                     return;
                 }
 
-                let ok = Command::new(curl_bin())
-                    .args(["-fSL", "--retry", "2", "-o"])
+                let mut cmd = Command::new(curl_bin());
+                cmd.args(["-fSL", "--connect-timeout", "10", "--max-time", "180", "--retry", "2", "-o"])
                     .arg(&dest)
-                    .arg(&url)
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false);
-                if !ok {
-                    this.set(UpdateState::Error("Download failed. Check your internet connection.".to_string()));
-                    return;
+                    .arg(&url);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000);
+                }
+                let out = cmd.output();
+                match out {
+                    Ok(o) if o.status.success() => {}
+                    Ok(o) => {
+                        let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                        let msg = if stderr.is_empty() {
+                            format!("Download failed (exit {}).", o.status)
+                        } else {
+                            format!("Download failed: {stderr}")
+                        };
+                        this.set(UpdateState::Error(msg));
+                        return;
+                    }
+                    Err(e) => {
+                        this.set(UpdateState::Error(format!("Failed to run curl: {e}")));
+                        return;
+                    }
                 }
 
                 let mut verified = false;
@@ -199,12 +215,38 @@ fn curl_bin() -> &'static str {
 }
 
 fn fetch_text(url: &str) -> Result<String, String> {
-    let out = Command::new(curl_bin())
-        .args(["-fsSL", "-H", "User-Agent: LiteLink-Updater", url])
+    let mut cmd = Command::new(curl_bin());
+    cmd.args([
+        "-fsSL",
+        "--connect-timeout",
+        "8",
+        "--max-time",
+        "20",
+        "-H",
+        "User-Agent: LiteLink-Updater",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-H",
+        "X-GitHub-Api-Version: 2022-11-28",
+        url,
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd
         .output()
         .map_err(|e| format!("Failed to invoke curl: {e}"))?;
     if !out.status.success() {
-        return Err("Could not reach GitHub Releases (offline or rate-limited).".to_string());
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if stderr.is_empty() {
+            return Err(format!(
+                "Could not reach GitHub Releases (curl exit {}).",
+                out.status
+            ));
+        }
+        return Err(format!("GitHub Releases error: {stderr}"));
     }
     String::from_utf8(out.stdout).map_err(|e| format!("Invalid UTF-8 response: {e}"))
 }
