@@ -30,10 +30,30 @@ object Prefs {
         prefs(ctx).getString("device_name", null) ?: Build.MODEL
 
     fun isDarkTheme(ctx: Context): Boolean =
-        prefs(ctx).getBoolean("dark_theme", true)
+        themeMode(ctx) != "light"
 
     fun setDarkTheme(ctx: Context, dark: Boolean) {
-        prefs(ctx).edit().putBoolean("dark_theme", dark).apply()
+        setThemeMode(ctx, if (dark) "dark" else "light")
+    }
+
+    fun themeMode(ctx: Context): String {
+        val p = prefs(ctx)
+        p.getString("theme_mode", null)?.let { return it }
+        return if (p.getBoolean("dark_theme", true)) "dark" else "light"
+    }
+
+    fun setThemeMode(ctx: Context, mode: String) {
+        prefs(ctx).edit()
+            .putString("theme_mode", mode)
+            .putBoolean("dark_theme", mode != "light")
+            .apply()
+    }
+
+    fun keepRunningInBackground(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("keep_running_bg", false)
+
+    fun setKeepRunningInBackground(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("keep_running_bg", enabled).apply()
     }
 
     fun savePairedPc(ctx: Context, pc: PairedPc) {

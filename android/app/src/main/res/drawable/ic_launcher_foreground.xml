@@ -4,11 +4,31 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Stylized sync link arrows centered inside the 66dp safe zone -->
+    <!-- Exact LiteLink interlocking link emblem matching assets/logo.svg (scaled inside 66dp safe zone) -->
+    <!-- Left pill: x=34..58, y=46..62, r=8 -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M54,32c-12.15,0 -22,9.85 -22,22h-6l8.5,8.5L43,54h-6c0,-9.39 7.61,-17 17,-17 3.74,0 7.19,1.21 10,3.25l3.6,-3.6C63.84,33.76 59.13,32 54,32z" />
+        android:pathData="M42,46 L50,46 A8,8 0 0,1 58,54 A8,8 0 0,1 50,62 L42,62 A8,8 0 0,1 34,54 A8,8 0 0,1 42,46 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Right pill: x=50..74, y=46..62, r=8 -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M73.5,45.5L65,54h6c0,9.39 -7.61,17 -17,17 -3.74,0 -7.19,-1.21 -10,-3.25l-3.6,3.6C44.16,74.24 48.87,76 54,76c12.15,0 22,-9.85 22,-22h6l-8.5,-8.5z" />
+        android:pathData="M58,46 L66,46 A8,8 0 0,1 74,54 A8,8 0 0,1 66,62 L58,62 A8,8 0 0,1 50,54 A8,8 0 0,1 58,46 Z"
+        android:strokeColor="#F5FFFFFF"
+        android:strokeWidth="4.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Center link bridge -->
+    <path
+        android:pathData="M46.5,54 L61.5,54"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round" />
+    <!-- Warm Amber sync pulse dot with white border matching assets/logo.svg -->
+    <path
+        android:pathData="M70,35.6 A3.9,3.9 0 1,1 69.99,35.6 Z"
+        android:fillColor="#FFE07A2B"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.4" />
 </vector>

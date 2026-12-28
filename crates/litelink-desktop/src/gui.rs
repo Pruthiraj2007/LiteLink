@@ -92,7 +92,149 @@ impl Palette {
             nav_active_bg: Color32::from_rgb(0xDF, 0xE7, 0xFD),
         }
     }
+
+    fn amoled() -> Self {
+        Self {
+            is_dark: true,
+            primary: Color32::from_rgb(0x93, 0xC5, 0xFD),
+            primary_container: Color32::from_rgb(0x25, 0x63, 0xEB),
+            on_primary_container: Color32::WHITE,
+            accent: Color32::from_rgb(0xFF, 0xB6, 0x88),
+            warning_bg: Color32::from_rgb(0x3D, 0x20, 0x0A),
+            warning_fg: Color32::from_rgb(0xFF, 0xCA, 0x80),
+            success: Color32::from_rgb(0x74, 0xDC, 0x8D),
+            success_container: Color32::from_rgb(0x0B, 0x3D, 0x1A),
+            error: Color32::from_rgb(0xFF, 0xB4, 0xAB),
+            error_container: Color32::from_rgb(0x4A, 0x14, 0x14),
+            bg_canvas: Color32::BLACK,
+            bg_rail: Color32::from_rgb(0x08, 0x09, 0x0C),
+            bg_card: Color32::from_rgb(0x10, 0x12, 0x18),
+            bg_card_high: Color32::from_rgb(0x19, 0x1C, 0x24),
+            border: Color32::from_rgb(0x24, 0x28, 0x33),
+            text_primary: Color32::from_rgb(0xEC, 0xEF, 0xF4),
+            text_muted: Color32::from_rgb(0xA4, 0xAC, 0xBC),
+            nav_active_bg: Color32::from_rgb(0x16, 0x23, 0x3D),
+        }
+    }
+
+    fn ocean() -> Self {
+        Self {
+            is_dark: true,
+            primary: Color32::from_rgb(0x7D, 0xD3, 0xFC),
+            primary_container: Color32::from_rgb(0x02, 0x84, 0xC7),
+            on_primary_container: Color32::WHITE,
+            accent: Color32::from_rgb(0x5E, 0xEA, 0xD4),
+            warning_bg: Color32::from_rgb(0x3D, 0x29, 0x0E),
+            warning_fg: Color32::from_rgb(0xFD, 0xE6, 0x8A),
+            success: Color32::from_rgb(0x6E, 0xE7, 0xB7),
+            success_container: Color32::from_rgb(0x0C, 0x4A, 0x3D),
+            error: Color32::from_rgb(0xFF, 0xB4, 0xAB),
+            error_container: Color32::from_rgb(0x5A, 0x1A, 0x1A),
+            bg_canvas: Color32::from_rgb(0x07, 0x16, 0x22),
+            bg_rail: Color32::from_rgb(0x0B, 0x20, 0x30),
+            bg_card: Color32::from_rgb(0x0F, 0x29, 0x3D),
+            bg_card_high: Color32::from_rgb(0x16, 0x35, 0x4E),
+            border: Color32::from_rgb(0x1F, 0x42, 0x5E),
+            text_primary: Color32::from_rgb(0xE0, 0xF2, 0xFE),
+            text_muted: Color32::from_rgb(0x9A, 0xC0, 0xD9),
+            nav_active_bg: Color32::from_rgb(0x12, 0x38, 0x56),
+        }
+    }
+
+    fn nord() -> Self {
+        Self {
+            is_dark: true,
+            primary: Color32::from_rgb(0x88, 0xC0, 0xD0),
+            primary_container: Color32::from_rgb(0x5E, 0x81, 0xAC),
+            on_primary_container: Color32::WHITE,
+            accent: Color32::from_rgb(0xEB, 0xCB, 0x8B),
+            warning_bg: Color32::from_rgb(0x45, 0x38, 0x22),
+            warning_fg: Color32::from_rgb(0xEB, 0xCB, 0x8B),
+            success: Color32::from_rgb(0xA3, 0xBE, 0x8C),
+            success_container: Color32::from_rgb(0x2F, 0x3D, 0x2B),
+            error: Color32::from_rgb(0xBF, 0x61, 0x6A),
+            error_container: Color32::from_rgb(0x4C, 0x24, 0x28),
+            bg_canvas: Color32::from_rgb(0x2E, 0x34, 0x40),
+            bg_rail: Color32::from_rgb(0x33, 0x39, 0x47),
+            bg_card: Color32::from_rgb(0x3B, 0x42, 0x52),
+            bg_card_high: Color32::from_rgb(0x43, 0x4C, 0x5E),
+            border: Color32::from_rgb(0x4C, 0x56, 0x6A),
+            text_primary: Color32::from_rgb(0xEC, 0xEF, 0xF4),
+            text_muted: Color32::from_rgb(0xC8, 0xD0, 0xDE),
+            nav_active_bg: Color32::from_rgb(0x43, 0x52, 0x6B),
+        }
+    }
+
+    fn emerald() -> Self {
+        Self {
+            is_dark: true,
+            primary: Color32::from_rgb(0x6E, 0xE7, 0xB7),
+            primary_container: Color32::from_rgb(0x05, 0x96, 0x69),
+            on_primary_container: Color32::WHITE,
+            accent: Color32::from_rgb(0xFC, 0xD3, 0x4D),
+            warning_bg: Color32::from_rgb(0x42, 0x30, 0x0C),
+            warning_fg: Color32::from_rgb(0xFC, 0xD3, 0x4D),
+            success: Color32::from_rgb(0x6E, 0xE7, 0xB7),
+            success_container: Color32::from_rgb(0x0D, 0x45, 0x32),
+            error: Color32::from_rgb(0xFF, 0xB4, 0xAB),
+            error_container: Color32::from_rgb(0x5A, 0x1A, 0x1A),
+            bg_canvas: Color32::from_rgb(0x09, 0x1A, 0x14),
+            bg_rail: Color32::from_rgb(0x0E, 0x24, 0x1C),
+            bg_card: Color32::from_rgb(0x12, 0x2C, 0x22),
+            bg_card_high: Color32::from_rgb(0x19, 0x39, 0x2D),
+            border: Color32::from_rgb(0x1E, 0x4A, 0x3A),
+            text_primary: Color32::from_rgb(0xEC, 0xFD, 0xF5),
+            text_muted: Color32::from_rgb(0x9A, 0xC9, 0xB7),
+            nav_active_bg: Color32::from_rgb(0x14, 0x43, 0x33),
+        }
+    }
+
+    fn sunset() -> Self {
+        Self {
+            is_dark: true,
+            primary: Color32::from_rgb(0xFD, 0xBA, 0x74),
+            primary_container: Color32::from_rgb(0xEA, 0x58, 0x0C),
+            on_primary_container: Color32::WHITE,
+            accent: Color32::from_rgb(0xFD, 0xA4, 0xAF),
+            warning_bg: Color32::from_rgb(0x4D, 0x26, 0x10),
+            warning_fg: Color32::from_rgb(0xFD, 0xBA, 0x74),
+            success: Color32::from_rgb(0x74, 0xDC, 0x8D),
+            success_container: Color32::from_rgb(0x12, 0x46, 0x23),
+            error: Color32::from_rgb(0xFF, 0xB4, 0xAB),
+            error_container: Color32::from_rgb(0x5A, 0x1A, 0x1A),
+            bg_canvas: Color32::from_rgb(0x1B, 0x12, 0x10),
+            bg_rail: Color32::from_rgb(0x24, 0x18, 0x15),
+            bg_card: Color32::from_rgb(0x2D, 0x1E, 0x1A),
+            bg_card_high: Color32::from_rgb(0x3A, 0x27, 0x22),
+            border: Color32::from_rgb(0x4A, 0x31, 0x2A),
+            text_primary: Color32::from_rgb(0xFF, 0xF1, 0xE6),
+            text_muted: Color32::from_rgb(0xD9, 0xB8, 0xAA),
+            nav_active_bg: Color32::from_rgb(0x4A, 0x26, 0x18),
+        }
+    }
+
+    fn from_id(id: &str) -> Self {
+        match id {
+            "light" => Self::light(),
+            "amoled" => Self::amoled(),
+            "ocean" => Self::ocean(),
+            "nord" => Self::nord(),
+            "emerald" => Self::emerald(),
+            "sunset" => Self::sunset(),
+            _ => Self::dark(),
+        }
+    }
 }
+
+const THEME_OPTIONS: &[(&str, &str, Color32, Color32)] = &[
+    ("dark", "Midnight", Color32::from_rgb(0x11, 0x13, 0x1A), Color32::from_rgb(0x1D, 0x56, 0xC9)),
+    ("light", "Daylight", Color32::from_rgb(0xFA, 0xF8, 0xFF), Color32::from_rgb(0x1D, 0x56, 0xC9)),
+    ("amoled", "AMOLED", Color32::from_rgb(0x00, 0x00, 0x00), Color32::from_rgb(0x25, 0x63, 0xEB)),
+    ("ocean", "Ocean", Color32::from_rgb(0x07, 0x16, 0x22), Color32::from_rgb(0x02, 0x84, 0xC7)),
+    ("nord", "Nord", Color32::from_rgb(0x2E, 0x34, 0x40), Color32::from_rgb(0x88, 0xC0, 0xD0)),
+    ("emerald", "Emerald", Color32::from_rgb(0x09, 0x1A, 0x14), Color32::from_rgb(0x05, 0x96, 0x69)),
+    ("sunset", "Sunset", Color32::from_rgb(0x1B, 0x12, 0x10), Color32::from_rgb(0xEA, 0x58, 0x0C)),
+];
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum NavTab {
@@ -120,8 +262,9 @@ pub struct LiteLinkApp {
     tray_signals: Option<TraySignals>,
     rt_handle: tokio::runtime::Handle,
     tab: NavTab,
-    is_dark: bool,
-    applied_dark: Option<bool>,
+    theme_id: String,
+    applied_theme_id: String,
+    home_refresh_until: Option<Instant>,
     clipboard_filter: String,
     clipboard_clear_confirm_until: Option<Instant>,
     device_name_draft: String,
@@ -145,8 +288,12 @@ impl LiteLinkApp {
         rt_handle: tokio::runtime::Handle,
     ) -> Self {
         let cfg = state.config();
-        let is_dark = cfg.theme_mode != "light";
-        let pal = if is_dark { Palette::dark() } else { Palette::light() };
+        let theme_id = if THEME_OPTIONS.iter().any(|(id, ..)| *id == cfg.theme_mode) {
+            cfg.theme_mode.clone()
+        } else {
+            "dark".to_string()
+        };
+        let pal = Palette::from_id(&theme_id);
         apply_theme(&cc.egui_ctx, pal);
         crate::single_instance::register_egui_context(cc.egui_ctx.clone());
 
@@ -155,8 +302,9 @@ impl LiteLinkApp {
             tray_signals,
             rt_handle,
             tab: NavTab::Home,
-            is_dark,
-            applied_dark: Some(is_dark),
+            theme_id: theme_id.clone(),
+            applied_theme_id: theme_id,
+            home_refresh_until: None,
             clipboard_filter: String::new(),
             clipboard_clear_confirm_until: None,
             device_name_draft: cfg.device_name,
@@ -176,15 +324,28 @@ impl LiteLinkApp {
     }
 
     fn palette(&self) -> Palette {
-        if self.is_dark { Palette::dark() } else { Palette::light() }
+        Palette::from_id(&self.theme_id)
     }
 
-    fn set_theme(&mut self, ctx: &egui::Context, dark: bool) {
-        self.is_dark = dark;
-        self.applied_dark = Some(dark);
-        let mode = if dark { "dark" } else { "light" }.to_string();
+    fn set_theme_id(&mut self, ctx: &egui::Context, id: &str) {
+        self.theme_id = id.to_string();
+        self.applied_theme_id = id.to_string();
+        let mode = id.to_string();
         self.state.update_config(|c| c.theme_mode = mode);
         apply_theme(ctx, self.palette());
+    }
+
+    fn refresh_home_status(&mut self) {
+        let _ = self.state.lan_ip();
+        self.state.broadcast(crate::power::read_pc_telemetry());
+        let st_wifi = self.state.clone();
+        self.rt_handle.spawn(async move {
+            scan_wifi_subnet(st_wifi).await;
+        });
+        let st_bt = self.state.clone();
+        std::thread::spawn(move || scan_bluetooth_now(&st_bt, false));
+        self.home_refresh_until = Some(Instant::now() + Duration::from_secs(3));
+        self.state.push_activity("Refreshed connection & device status");
     }
 
     fn refresh_qr_if_needed(&mut self) {
@@ -326,9 +487,9 @@ impl eframe::App for LiteLinkApp {
         if self.window_hidden {
             return;
         }
-        if self.applied_dark != Some(self.is_dark) {
+        if self.applied_theme_id != self.theme_id {
             apply_theme(ctx, self.palette());
-            self.applied_dark = Some(self.is_dark);
+            self.applied_theme_id = self.theme_id.clone();
         }
         self.handle_dropped_files(ctx);
         self.refresh_qr_if_needed();
@@ -416,7 +577,7 @@ impl eframe::App for LiteLinkApp {
                         .show(ui, |ui| {
                             ui.set_max_height(36.0);
                             ui.horizontal(|ui| {
-                                let dark_sel = self.is_dark;
+                                let dark_sel = self.theme_id != "light";
                                 if ui
                                     .add_sized(
                                         [btn_w, 28.0],
@@ -431,9 +592,9 @@ impl eframe::App for LiteLinkApp {
                                     )
                                     .clicked()
                                 {
-                                    self.set_theme(ctx, true);
+                                    self.set_theme_id(ctx, "dark");
                                 }
-                                let light_sel = !self.is_dark;
+                                let light_sel = self.theme_id == "light";
                                 if ui
                                     .add_sized(
                                         [btn_w, 28.0],
@@ -448,7 +609,7 @@ impl eframe::App for LiteLinkApp {
                                     )
                                     .clicked()
                                 {
-                                    self.set_theme(ctx, false);
+                                    self.set_theme_id(ctx, "light");
                                 }
                             });
                         });
@@ -556,12 +717,16 @@ impl LiteLinkApp {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(rect, Rounding::same(11.0), pal.primary_container);
+            // Match assets/logo.svg identically: blue rounded squircle + white interlocking link + amber pulse dot
+            p.rect_filled(rect, Rounding::same(11.0), Color32::from_rgb(0x1D, 0x56, 0xC9));
             let c = rect.center();
             let s = Stroke::new(2.2_f32, Color32::WHITE);
             p.rect_stroke(Rect::from_center_size(c + Vec2::new(-5.0, 0.0), Vec2::new(12.0, 7.5)), 3.75, s);
             p.rect_stroke(Rect::from_center_size(c + Vec2::new(5.0, 0.0), Vec2::new(12.0, 7.5)), 3.75, s);
             p.line_segment([c + Vec2::new(-3.0, 0.0), c + Vec2::new(3.0, 0.0)], s);
+            let dot = pos2(rect.right() - 8.5, rect.top() + 8.5);
+            p.circle_filled(dot, 3.6, Color32::from_rgb(0xE0, 0x7A, 0x2B));
+            p.circle_stroke(dot, 3.6, Stroke::new(1.1_f32, Color32::WHITE));
 
             ui.add_space(6.0);
             ui.vertical(|ui| {
@@ -690,6 +855,14 @@ impl LiteLinkApp {
                 );
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if secondary_btn(ui, pal, "Refresh").clicked() {
+                    self.refresh_home_status();
+                }
+                if let Some(until) = self.home_refresh_until {
+                    if Instant::now() < until {
+                        pill_badge(ui, "Refreshed", pal.success_container, pal.success);
+                    }
+                }
                 if ip_invalid {
                     pill_badge(ui, &format!("{lan_ip} (Check Wi-Fi)"), pal.warning_bg, pal.warning_fg);
                 } else {
@@ -1394,9 +1567,22 @@ impl LiteLinkApp {
                             .color(pal.text_muted),
                     );
                     ui.add_space(12.0);
-                    if secondary_btn(ui, pal, "Manage Muted Apps").clicked() {
-                        self.tab = NavTab::Settings;
-                    }
+                    ui.horizontal(|ui| {
+                        if primary_btn(ui, pal, "Send Test Alert").clicked() {
+                            let test = litelink_core::protocol::PhoneNotification {
+                                id: format!("test-{}", unix_now()),
+                                app: "LiteLink".to_string(),
+                                package_name: "dev.litelink.desktop".to_string(),
+                                title: "Test Notification".to_string(),
+                                body: "Your LiteLink Notification panel and native alerts are working!".to_string(),
+                                timestamp_unix: unix_now(),
+                            };
+                            crate::notifier::handle_phone_notification(&self.state, "local-test", test);
+                        }
+                        if secondary_btn(ui, pal, "Manage Muted Apps").clicked() {
+                            self.tab = NavTab::Settings;
+                        }
+                    });
                     ui.add_space(14.0);
                 });
             });
@@ -1750,36 +1936,45 @@ impl LiteLinkApp {
 
         squircle_card(pal.bg_card, pal.border, 18.0).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new("Appearance").size(15.0).strong().color(pal.text_primary));
+            ui.label(RichText::new("Appearance & Theme").size(15.0).strong().color(pal.text_primary));
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Dark Theme").color(if self.is_dark { pal.on_primary_container } else { pal.text_primary }),
-                        )
-                        .fill(if self.is_dark { pal.primary_container } else { pal.bg_card_high })
-                        .stroke(Stroke::new(1.0_f32, if self.is_dark { pal.primary_container } else { pal.border }))
-                        .rounding(Rounding::same(10.0)),
-                    )
-                    .clicked()
-                {
-                    self.set_theme(ctx, true);
-                }
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Light Theme").color(if !self.is_dark { pal.on_primary_container } else { pal.text_primary }),
-                        )
-                        .fill(if !self.is_dark { pal.primary_container } else { pal.bg_card_high })
-                        .stroke(Stroke::new(1.0_f32, if !self.is_dark { pal.primary_container } else { pal.border }))
-                        .rounding(Rounding::same(10.0)),
-                    )
-                    .clicked()
-                {
-                    self.set_theme(ctx, false);
+            let mut picked_theme: Option<&'static str> = None;
+            ui.horizontal_wrapped(|ui| {
+                for &(id, label, bg_swatch, accent_swatch) in THEME_OPTIONS {
+                    let selected = self.theme_id == id;
+                    let card_fill = if selected { pal.nav_active_bg } else { pal.bg_card_high };
+                    let stroke = Stroke::new(
+                        if selected { 2.0_f32 } else { 1.0_f32 },
+                        if selected { pal.primary } else { pal.border },
+                    );
+                    let resp = Frame::none()
+                        .fill(card_fill)
+                        .stroke(stroke)
+                        .rounding(Rounding::same(12.0))
+                        .inner_margin(Margin::symmetric(12.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                ui.painter().circle_filled(r.center(), 7.5, bg_swatch);
+                                ui.painter().circle_stroke(r.center(), 7.5, Stroke::new(2.2_f32, accent_swatch));
+                                ui.label(
+                                    RichText::new(label)
+                                        .size(12.5)
+                                        .strong()
+                                        .color(if selected { pal.primary } else { pal.text_primary }),
+                                );
+                            });
+                        })
+                        .response
+                        .interact(Sense::click());
+                    if resp.clicked() {
+                        picked_theme = Some(id);
+                    }
                 }
             });
+            if let Some(next_id) = picked_theme {
+                self.set_theme_id(ctx, next_id);
+            }
         });
         ui.add_space(12.0);
 
@@ -1833,9 +2028,14 @@ impl LiteLinkApp {
                 let v = cfg.watch_outbox_folder;
                 self.state.update_config(|c| c.watch_outbox_folder = v);
             }
-            if ui.checkbox(&mut cfg.close_to_tray, "Keep running in system tray when closed").changed() {
+            if ui.checkbox(&mut cfg.close_to_tray, "Keep running in system tray when closed (off = quit immediately)").changed() {
                 let v = cfg.close_to_tray;
                 self.state.update_config(|c| c.close_to_tray = v);
+            }
+            ui.add_space(4.0);
+            if secondary_btn(ui, pal, "Quit LiteLink Completely").clicked() {
+                self.is_quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             let autostart_label = if cfg!(target_os = "linux") {
                 "Start LiteLink automatically at login"

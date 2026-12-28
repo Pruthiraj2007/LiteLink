@@ -1,6 +1,8 @@
 package dev.litelink.android
 
 import android.app.Notification
+import android.content.ComponentName
+import android.content.Context
 import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -13,6 +15,15 @@ class NotificationMirrorService : NotificationListenerService() {
     companion object {
         @Volatile
         var instance: NotificationMirrorService? = null
+
+        /** Rebind the listener if Notification Access is granted but Android dropped the service. */
+        fun rebindIfNeeded(ctx: Context) {
+            if (instance == null && LiteLinkService.hasNotificationAccess(ctx)) {
+                runCatching {
+                    requestRebind(ComponentName(ctx, NotificationMirrorService::class.java))
+                }
+            }
+        }
     }
 
     override fun onListenerConnected() {
@@ -33,8 +44,21 @@ class NotificationMirrorService : NotificationListenerService() {
         if ((sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
         val extras = sbn.notification.extras
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val body = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+            ?: extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()
+            ?: ""
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        val normalText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val linesText = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.takeLast(3)
+            ?.joinToString(" • ") { it.toString() }
+            .orEmpty()
+        val body = when {
+            bigText.isNotBlank() -> bigText
+            normalText.isNotBlank() -> normalText
+            linesText.isNotBlank() -> linesText
+            else -> ""
+        }
         if (title.isBlank() && body.isBlank()) return
 
         val appLabel = runCatching {

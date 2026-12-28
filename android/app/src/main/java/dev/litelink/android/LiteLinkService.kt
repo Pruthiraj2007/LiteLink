@@ -112,6 +112,9 @@ class LiteLinkService : Service() {
     @Volatile
     private var lastSyncedClipboard: String? = null
 
+    @Volatile
+    private var savedMusicVolume: Int = -1
+
     companion object {
         private const val CHANNEL_ID = "litelink_sync"
         private const val NOTIF_ID = 1001
@@ -314,7 +317,17 @@ class LiteLinkService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         _pairedPc.value = Prefs.loadPairedPc(this)
-        return START_STICKY
+        return if (Prefs.keepRunningInBackground(this)) START_STICKY else START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!Prefs.keepRunningInBackground(this)) {
+            closeWebSocket("App closed")
+            releaseWifiLock()
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     /** Android 15 (API 35) dataSync foreground service timeout handler. */
@@ -408,6 +421,117 @@ class LiteLinkService : Service() {
             put("type", "pc_media_command")
             put("action", action)
         })
+    }
+
+    fun checkConnectionNow() {
+        val pc = Prefs.loadPairedPc(this) ?: run {
+            _connected.value = false
+            return
+        }
+        _pairedPc.value = pc
+        val sent = sendJson(JSONObject().apply {
+            put("type", "ping")
+            put("timestamp_unix", System.currentTimeMillis() / 1000L)
+        })
+        if (sent) {
+            sendTelemetryOnce()
+            logEvent("Connection refreshed — online with ${pc.name}")
+        } else {
+            reconnectNow()
+            logEvent("Reconnecting to ${pc.name}…")
+        }
+    }
+
+    fun sendTestNotificationToPc(): Boolean {
+        val item = MirroredNotifItem(
+            id = "test-${System.currentTimeMillis()}",
+            app = "LiteLink",
+            title = "Test Notification",
+            body = "Notification mirroring from ${Prefs.deviceName(this)} is working!"
+        )
+        recordNotifItem(item)
+        return sendJson(JSONObject().apply {
+            put("type", "notification")
+            put("id", item.id)
+            put("app", item.app)
+            put("package_name", packageName)
+            put("title", item.title)
+            put("body", item.body)
+        })
+    }
+
+    /** Pair using the 6-digit PIN displayed on the laptop/desktop app (POST /api/pair/pin). */
+    fun pairWithPin(
+        ip: String,
+        port: Int,
+        pin: String,
+        onApproved: (PairedPc) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val cleanIp = ip.trim()
+        val cleanPin = pin.filter { it.isDigit() }
+        if (cleanIp.isBlank()) {
+            onError("Enter your PC's IP address (or tap a PC in Nearby list first).")
+            return
+        }
+        if (cleanPin.length != 6) {
+            onError("Enter the 6-digit PIN shown on your PC.")
+            return
+        }
+        if (_isPairing.value) return
+        _isPairing.value = true
+        _pairMessage.value = "Verifying PIN with $cleanIp:$port…"
+
+        pairingJob?.cancel()
+        pairingJob = scope.launch {
+            try {
+                val payload = JSONObject().apply {
+                    put("qr_token", cleanPin)
+                    put("device_id", Prefs.deviceId(this@LiteLinkService))
+                    put("device_name", Prefs.deviceName(this@LiteLinkService))
+                    put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
+                    put("platform", "android")
+                }.toString()
+
+                val req = Request.Builder()
+                    .url("http://$cleanIp:$port/api/pair/pin")
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .build()
+
+                http.newCall(req).execute().use { r ->
+                    val text = r.body?.string().orEmpty()
+                    val json = runCatching { JSONObject(text) }.getOrNull()
+                    if (!r.isSuccessful || json == null || !json.optBoolean("ok")) {
+                        val errMsg = json?.optString("error")?.takeIf { it.isNotBlank() }
+                            ?: "PIN pairing failed (HTTP ${r.code})"
+                        withContext(Dispatchers.Main) { onError(errMsg) }
+                        return@launch
+                    }
+                    val token = json.optString("token")
+                    if (token.isBlank()) {
+                        withContext(Dispatchers.Main) { onError("PC returned empty token. Try again.") }
+                        return@launch
+                    }
+                    val newPaired = PairedPc(
+                        deviceId = json.optString("pc_device_id"),
+                        name = json.optString("pc_name", "LiteLink PC"),
+                        ip = cleanIp,
+                        port = port,
+                        token = token
+                    )
+                    Prefs.savePairedPc(this@LiteLinkService, newPaired)
+                    _pairedPc.value = newPaired
+                    reconnectNow()
+                    withContext(Dispatchers.Main) { onApproved(newPaired) }
+                }
+            } catch (t: Throwable) {
+                val msg = "Could not reach $cleanIp:$port (${t.javaClass.simpleName}: ${t.message ?: "check Wi-Fi & Firewall"})"
+                withContext(Dispatchers.Main) { onError(msg) }
+            } finally {
+                _pairMessage.value = ""
+                _isPairing.value = false
+            }
+        }
     }
 
     fun pushClipboardNow(auto: Boolean = false): Boolean {
@@ -676,11 +800,17 @@ class LiteLinkService : Service() {
             "clipboard_update" -> {
                 if (msg.optString("source") != Prefs.deviceName(this)) {
                     val text = msg.optString("text")
+                    if (text.isEmpty() || text == lastSyncedClipboard) {
+                        return
+                    }
                     lastSyncedClipboard = text
                     mainHandler.post {
                         runCatching {
-                            val cm = getSystemService(ClipboardManager::class.java)
-                            cm?.setPrimaryClip(ClipData.newPlainText("LiteLink", text))
+                            val cm = getSystemService(ClipboardManager::class.java) ?: return@runCatching
+                            val current = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+                            if (current != text) {
+                                cm.setPrimaryClip(ClipData.newPlainText("LiteLink", text))
+                            }
                         }
                     }
                     recordClipboardItem(text, msg.optString("source", "PC"))
@@ -893,10 +1023,41 @@ class LiteLinkService : Service() {
 
     private fun handleMediaCommand(action: String) {
         val am = getSystemService(AudioManager::class.java) ?: return
-        when (action) {
-            "vol_up" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
-            "vol_down" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
-            "mute" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, 0)
+        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val flags = AudioManager.FLAG_SHOW_UI
+
+        fun setMusicVolumeSafe(target: Int, fallbackDir: Int) {
+            runCatching {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, target.coerceIn(0, maxVol), flags)
+            }.onFailure {
+                runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, fallbackDir, flags) }
+            }
+        }
+
+        when (action.lowercase()) {
+            "vol_up", "volume_up" -> {
+                val target = (curVol + 1).coerceAtMost(maxVol)
+                setMusicVolumeSafe(target, AudioManager.ADJUST_RAISE)
+                logEvent("Volume: $target/$maxVol")
+            }
+            "vol_down", "volume_down" -> {
+                val target = (curVol - 1).coerceAtLeast(0)
+                setMusicVolumeSafe(target, AudioManager.ADJUST_LOWER)
+                logEvent("Volume: $target/$maxVol")
+            }
+            "mute" -> {
+                if (curVol > 0) {
+                    savedMusicVolume = curVol
+                    setMusicVolumeSafe(0, AudioManager.ADJUST_MUTE)
+                    logEvent("Phone audio muted")
+                } else {
+                    val restore = if (savedMusicVolume > 0) savedMusicVolume else (maxVol / 3).coerceAtLeast(1)
+                    savedMusicVolume = -1
+                    setMusicVolumeSafe(restore, AudioManager.ADJUST_UNMUTE)
+                    logEvent("Phone audio unmuted ($restore/$maxVol)")
+                }
+            }
             "play_pause" -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
             "next" -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_NEXT)
             "prev" -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PREVIOUS)

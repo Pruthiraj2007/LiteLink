@@ -541,18 +541,9 @@ async fn handle_ws_client(
     let _ = send_json(&mut sender, &snapshot).await;
     let _ = send_json(&mut sender, &crate::power::read_pc_telemetry()).await;
 
-    let latest_clip = state.with_lock(|d| d.clipboard_history.front().cloned());
-    if let Some(entry) = latest_clip {
-        let _ = send_json(
-            &mut sender,
-            &ServerMessage::ClipboardUpdate {
-                text: entry.text,
-                source: entry.source,
-                timestamp_unix: entry.timestamp_unix,
-            },
-        )
-        .await;
-    }
+    // Do NOT re-send the old clipboard entry on every WebSocket reconnect;
+    // otherwise Android repeatedly pops "LiteLink copied" every 30-60s!
+    // New copies on the PC are broadcast live from clipboard.rs.
 
     let mut telemetry_tick = tokio::time::interval(std::time::Duration::from_secs(20));
     telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

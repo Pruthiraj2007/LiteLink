@@ -30,6 +30,7 @@ pub struct AppConfig {
     pub auto_sync_clipboard: bool,
     pub show_toast_notifications: bool,
     pub watch_outbox_folder: bool,
+    #[serde(default)]
     pub close_to_tray: bool,
     pub start_with_windows: bool,
     #[serde(default = "default_theme_mode")]
@@ -51,7 +52,7 @@ impl AppConfig {
             auto_sync_clipboard: true,
             show_toast_notifications: true,
             watch_outbox_folder: true,
-            close_to_tray: true,
+            close_to_tray: false,
             start_with_windows: false,
             theme_mode: default_theme_mode(),
             qr_pair_token: generate_token(),
