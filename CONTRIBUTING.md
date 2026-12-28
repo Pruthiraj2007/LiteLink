@@ -1,41 +1,50 @@
 # Contributing to LiteLink
 
-Thank you for contributing to **LiteLink**! Bug reports, feature ideas, documentation improvements, and pull requests are all welcome.
+Thank you for helping improve **LiteLink** by **[Pruthiraj Lenka](https://github.com/Pruthiraj2007)**.
 
 ---
 
-## Ground Rules
+## Repository Layout
 
-- **Keep RAM and binary size low.** Avoid heavy runtimes (Electron, Chromium, WebView2) and unbounded in-memory file buffering. Stream files with fixed buffers (`STREAM_BUFFER_BYTES = 64 KB`).
-- **Keep Windows, Linux, and Android in sync.** Protocol changes belong in `crates/litelink-core/src/protocol.rs` and must be updated in [docs/ANDROID_PROTOCOL.md](docs/ANDROID_PROTOCOL.md).
-- **Follow the Code of Conduct.** Review [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) before participating.
+| Path | Purpose |
+| :--- | :--- |
+| `crates/litelink-core/` | Shared wire protocol, config schema, security helpers & filename sanitizer |
+| `crates/litelink-desktop/` | Cross-platform Rust desktop app (Windows + Linux, `egui`, `axum`, `tokio`) |
+| `android/` | Kotlin + Jetpack Compose Material 3 companion app |
+| `packaging/windows/` | Inno Setup 6 GUI wizard (`LiteLink.iss`) & PowerShell wizard (`install.ps1`) |
+| `packaging/linux/` | `install.sh`, `build-deb.sh` (with `ar`+`tar` fallback), `.desktop` & systemd unit |
+| `docs/` | Wire protocol specification & roadmap |
+| `assets/` | Unified brand SVG/PNG/ICO assets & banner |
+| `site/` | Zero-dependency GitHub Pages download site |
+| `.github/workflows/` | Automated Android APK, Desktop Release & GitHub Pages workflows |
 
 ---
 
-## Development Setup
+## Local Development Workflow
 
-### Desktop (Rust — Windows & Linux)
+### Desktop (`crates/litelink-desktop`)
 
-1. Install Rust via [rustup.rs](https://rustup.rs/).
-2. On **Linux (Debian/Ubuntu)**, install system dependencies for `egui`, Wayland/X11 clipboard, and system tray:
-   ```bash
-   sudo apt install -y build-essential pkg-config libgtk-3-dev libxcb-render0-dev \
-     libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev \
-     libssl-dev libdbus-1-dev libayatana-appindicator3-dev libnotify-bin
-   ```
-3. Build, test, and run locally:
-   ```bash
-   cargo check --workspace --all-targets
-   cargo test --workspace
-   cargo run -p litelink-desktop
-   ```
-4. Check formatting and lints before opening a PR:
-   ```bash
-   cargo fmt --check
-   cargo clippy --workspace --all-targets
-   ```
+```bash
+# Linux (Debian/Ubuntu) build dependencies
+sudo apt install -y build-essential pkg-config libgtk-3-dev libxcb-render0-dev \
+  libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev \
+  libssl-dev libdbus-1-dev libayatana-appindicator3-dev libnotify-bin
 
-### Android (Kotlin + Jetpack Compose)
+# Check, test, and run
+cargo check --workspace --all-targets
+cargo test --workspace
+cargo run -p litelink-desktop
+```
+
+When modifying Linux packaging scripts (`packaging/linux/*.sh`), verify shell syntax and local staging:
+
+```bash
+bash -n packaging/linux/install.sh packaging/linux/build-deb.sh
+cargo build --release -p litelink-desktop
+./packaging/linux/build-deb.sh 1.0.6 dist
+```
+
+### Android (`android/`)
 
 1. Open `android/` in **Android Studio**, or build with Gradle `8.10.2` via `.github/workflows/android-apk.yml`.
 2. JDK `17`, `compileSdk = 35`, and `targetSdk = 35` are configured in `android/app/build.gradle.kts`.
@@ -46,21 +55,23 @@ Thank you for contributing to **LiteLink**! Bug reports, feature ideas, document
 
 ---
 
-## Pull Request Workflow
+## Contribution Guidelines
 
-1. Fork the repository and create a branch from `main` (e.g. `feat/tls-pairing` or `fix/tray-focus`).
-2. Keep pull requests focused and minimal.
-3. Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `ci:`, `chore:`).
-4. Ensure `cargo check --workspace --all-targets` and `cargo test --workspace` pass with **0 warnings**.
-5. For UI changes, include screenshots for both **Dark** and **Light** themes.
+- **Keep RAM & Binary Size Low**: Avoid heavy runtimes (Electron, Chromium, WebView2) and stream files with fixed `64 KB` buffers (`STREAM_BUFFER_BYTES`).
+- **Keep All Platforms in Sync**: Protocol changes belong in `crates/litelink-core/src/protocol.rs` and must be documented in [docs/ANDROID_PROTOCOL.md](docs/ANDROID_PROTOCOL.md).
+- **No Leaked Secrets**: Never commit `key.properties`, `.jks`/`.keystore` files, `config.json`, or tokens.
+- **Conventional Commits**: Use `feat:`, `fix:`, `docs:`, `ci:`, or `chore:`.
+- **Clean Builds**: Ensure `cargo check --workspace --all-targets` and `cargo test --workspace` pass with **0 warnings**, and follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+- **UI Screenshots**: Attach both **Dark** and **Light** screenshots for visual changes.
 
 ---
 
-## Reporting Bugs
-
-Open a GitHub issue with:
-
-- Operating system and version (Windows / Linux distro + X11 or Wayland / Android version & device model)
-- LiteLink version (e.g. `v1.0.6`)
-- Exact steps to reproduce
-- Relevant logs (`logcat` on Android, terminal/systemd output on Desktop)
+<div align="center">
+  <p><strong>Built by <a href="https://github.com/Pruthiraj2007">Pruthiraj Lenka</a></strong></p>
+  <p>
+    <a href="README.md">README</a> •
+    <a href="SECURITY.md">Security Policy</a> •
+    <a href="CODE_OF_CONDUCT.md">Code of Conduct</a> •
+    <a href="LICENSE">MIT License</a>
+  </p>
+</div>
