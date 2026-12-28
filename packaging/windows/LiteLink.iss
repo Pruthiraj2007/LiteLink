@@ -1,5 +1,5 @@
 ; LiteLink Inno Setup 6 Installer Script
-; Build locally: ISCC.exe /DMyAppVersion=1.0.5 packaging\windows\LiteLink.iss
+; Build locally: ISCC.exe /DMyAppVersion=1.0.7 packaging\windows\LiteLink.iss
 
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.7"
@@ -41,7 +41,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "startup"; Description: "Start LiteLink automatically when I sign in to Windows"; GroupDescription: "Startup:"
-Name: "firewall"; Description: "Allow LiteLink through Windows Firewall (Private Wi-Fi networks)"; GroupDescription: "Networking:"; Check: IsAdminInstallMode
+Name: "firewall_private"; Description: "Allow LiteLink on Private networks only (recommended for trusted home Wi-Fi)"; GroupDescription: "Windows Firewall (TCP 47890, UDP 47891):"; Flags: exclusive; Check: IsAdminInstallMode
+Name: "firewall_any"; Description: "Allow LiteLink on Private & Public networks (fixes home Wi-Fi marked as Public)"; GroupDescription: "Windows Firewall (TCP 47890, UDP 47891):"; Flags: exclusive unchecked; Check: IsAdminInstallMode
+Name: "firewall_none"; Description: "Do not modify Windows Firewall rules"; GroupDescription: "Windows Firewall (TCP 47890, UDP 47891):"; Flags: exclusive unchecked; Check: IsAdminInstallMode
 
 [Files]
 Source: "..\..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
@@ -59,8 +61,12 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "LiteLink"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: startup
 
 [Run]
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""LiteLink Sync (TCP 47890)"" dir=in action=allow protocol=TCP localport=47890 profile=private"; Flags: runhidden waituntilterminated; Tasks: firewall; Check: IsAdminInstallMode
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""LiteLink Discovery (UDP 47891)"" dir=in action=allow protocol=UDP localport=47891 profile=private"; Flags: runhidden waituntilterminated; Tasks: firewall; Check: IsAdminInstallMode
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""LiteLink Sync (TCP 47890)"""; Flags: runhidden waituntilterminated; Tasks: firewall_private firewall_any; Check: IsAdminInstallMode
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""LiteLink Discovery (UDP 47891)"""; Flags: runhidden waituntilterminated; Tasks: firewall_private firewall_any; Check: IsAdminInstallMode
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""LiteLink Sync (TCP 47890)"" dir=in action=allow protocol=TCP localport=47890 profile=private"; Flags: runhidden waituntilterminated; Tasks: firewall_private; Check: IsAdminInstallMode
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""LiteLink Discovery (UDP 47891)"" dir=in action=allow protocol=UDP localport=47891 profile=private"; Flags: runhidden waituntilterminated; Tasks: firewall_private; Check: IsAdminInstallMode
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""LiteLink Sync (TCP 47890)"" dir=in action=allow protocol=TCP localport=47890 profile=private,public"; Flags: runhidden waituntilterminated; Tasks: firewall_any; Check: IsAdminInstallMode
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""LiteLink Discovery (UDP 47891)"" dir=in action=allow protocol=UDP localport=47891 profile=private,public"; Flags: runhidden waituntilterminated; Tasks: firewall_any; Check: IsAdminInstallMode
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]

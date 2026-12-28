@@ -1,7 +1,5 @@
-use eframe::egui::{self, Align, Layout, RichText, Rounding, Stroke, Vec2};
+use eframe::egui::{self, Align, Layout, RichText, Rounding, Vec2};
 
-use crate::clipboard::write_system_clipboard;
-use crate::ui::app_info::FirewallStatus;
 use crate::ui::theme::{
     draw_logo_mark, draw_theme_swatch_grid, primary_btn, secondary_btn, squircle_card, status_pill,
     NavTab, Palette, SPACE_LG, SPACE_MD, SPACE_SM,
@@ -144,72 +142,7 @@ impl LiteLinkApp {
         );
         ui.add_space(SPACE_MD);
 
-        match &self.firewall_status {
-            FirewallStatus::UfwActive | FirewallStatus::FirewalldActive => {
-                let fw_name = self.firewall_status.name();
-                let cmd = self
-                    .firewall_status
-                    .allow_command(port, udp_port)
-                    .unwrap_or_default();
-                egui::Frame::none()
-                    .fill(pal.warning_bg)
-                    .rounding(Rounding::same(12.0))
-                    .stroke(Stroke::new(1.0_f32, pal.warning_fg))
-                    .inner_margin(egui::Margin::same(14.0))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(
-                            RichText::new(format!("{fw_name} firewall is active"))
-                                .size(14.0)
-                                .strong()
-                                .color(pal.warning_fg),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "Allow TCP {port} and UDP {udp_port} so your phone can reach this PC:"
-                            ))
-                            .size(12.5)
-                            .color(pal.warning_fg),
-                        );
-                        ui.add_space(8.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(&cmd)
-                                    .monospace()
-                                    .size(12.0)
-                                    .color(pal.text_primary),
-                            );
-                            if secondary_btn(ui, pal, "Copy Command").clicked() {
-                                let _ = write_system_clipboard(&cmd);
-                                self.state.push_activity("Copied firewall allow command");
-                            }
-                        });
-                    });
-            }
-            FirewallStatus::WindowsTip => {
-                status_pill(ui, "Windows Firewall Tip", pal.nav_active_bg, pal.primary);
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Set your Wi-Fi network profile to Private in Windows Settings, and allow LiteLink through Windows Defender Firewall (TCP {port}, UDP {udp_port})."
-                    ))
-                    .size(13.0)
-                    .color(pal.text_primary),
-                );
-            }
-            FirewallStatus::NoneOrInactive => {
-                status_pill(ui, "All Clear", pal.success_container, pal.success);
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(format!(
-                        "No active ufw or firewalld service detected. LiteLink will listen on TCP {port} and UDP {udp_port} on your LAN."
-                    ))
-                    .size(13.0)
-                    .color(pal.text_primary),
-                );
-            }
-        }
+        self.draw_firewall_banner(ui, pal, port, udp_port, true);
     }
 }
 

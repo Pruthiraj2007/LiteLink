@@ -8,6 +8,7 @@ mod settings;
 mod theme;
 
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -22,7 +23,7 @@ use crate::state::{AppState, PairApprovalState};
 use crate::tray::{pump_tray_events, TraySignals};
 use crate::updater::UpdaterHandle;
 
-use app_info::{detect_firewall, FirewallStatus};
+use app_info::{apply_firewall_fix, detect_firewall, FirewallStatus, FirewallUpdate};
 use settings::SettingsTab;
 use theme::{
     apply_theme, current_os_name, draw_indeterminate_bar, draw_logo_mark, draw_nav_icon,
@@ -55,6 +56,11 @@ pub struct LiteLinkApp {
     pub(super) show_onboarding: bool,
     pub(super) onboarding_step: usize,
     pub(super) firewall_status: FirewallStatus,
+    pub(super) firewall_busy: bool,
+    pub(super) firewall_feedback: Option<(String, bool)>,
+    pub(super) firewall_switch_private: bool,
+    firewall_tx: mpsc::Sender<FirewallUpdate>,
+    firewall_rx: mpsc::Receiver<FirewallUpdate>,
     pub(super) splash_started: Instant,
     pub(super) is_quitting: bool,
     pub(super) window_hidden: bool,
@@ -78,7 +84,8 @@ impl LiteLinkApp {
         crate::single_instance::register_egui_context(cc.egui_ctx.clone());
 
         let show_onboarding = !cfg.onboarding_completed;
-        let firewall_status = detect_firewall();
+        let (firewall_tx, firewall_rx) = mpsc::channel();
+        let tcp_port = cfg.port;
 
         let mut app = Self {
             state,
@@ -102,12 +109,18 @@ impl LiteLinkApp {
             cached_qr_modules: Vec::new(),
             show_onboarding,
             onboarding_step: 0,
-            firewall_status,
+            firewall_status: FirewallStatus::Checking,
+            firewall_busy: false,
+            firewall_feedback: None,
+            firewall_switch_private: false,
+            firewall_tx,
+            firewall_rx,
             splash_started: Instant::now(),
             is_quitting: false,
             window_hidden: false,
         };
         app.refresh_qr_if_needed();
+        app.spawn_firewall_check(tcp_port, litelink_core::DISCOVERY_PORT, cc.egui_ctx.clone());
         app
     }
 
@@ -123,11 +136,13 @@ impl LiteLinkApp {
         apply_theme(ctx, self.palette());
     }
 
-    pub(super) fn refresh_status(&mut self) {
+    pub(super) fn refresh_status(&mut self, ctx: &egui::Context) {
         let st_ip = self.state.clone();
         self.rt_handle.spawn(async move {
             let _ = tokio::task::spawn_blocking(move || st_ip.refresh_lan_ip()).await;
         });
+        let port = self.state.config().port;
+        self.spawn_firewall_check(port, litelink_core::DISCOVERY_PORT, ctx.clone());
         self.state.broadcast(crate::power::read_pc_telemetry());
         let st_wifi = self.state.clone();
         self.rt_handle.spawn(async move {
@@ -137,7 +152,258 @@ impl LiteLinkApp {
         std::thread::spawn(move || scan_bluetooth_now(&st_bt, false));
         self.home_refresh_until = Some(Instant::now() + Duration::from_secs(3));
         self.state
-            .push_activity("Refreshed LAN IP, Wi-Fi & Bluetooth status");
+            .push_activity("Refreshed LAN IP, firewall, Wi-Fi & Bluetooth status");
+    }
+
+    pub(super) fn spawn_firewall_check(
+        &mut self,
+        tcp_port: u16,
+        udp_port: u16,
+        ctx: egui::Context,
+    ) {
+        if self.firewall_busy {
+            return;
+        }
+        let tx = self.firewall_tx.clone();
+        self.firewall_busy = true;
+        let _ = std::thread::Builder::new()
+            .name("litelink-fw-check".to_string())
+            .spawn(move || {
+                let status = detect_firewall(tcp_port, udp_port);
+                let _ = tx.send(FirewallUpdate {
+                    status,
+                    message: None,
+                });
+                ctx.request_repaint();
+            });
+    }
+
+    pub(super) fn spawn_firewall_fix(
+        &mut self,
+        tcp_port: u16,
+        udp_port: u16,
+        ctx: egui::Context,
+    ) {
+        if self.firewall_busy {
+            return;
+        }
+        let current = self.firewall_status.clone();
+        let switch_to_private = self.firewall_switch_private;
+        let tx = self.firewall_tx.clone();
+        self.firewall_busy = true;
+        self.firewall_feedback = None;
+        let _ = std::thread::Builder::new()
+            .name("litelink-fw-fix".to_string())
+            .spawn(move || {
+                let update = apply_firewall_fix(&current, tcp_port, udp_port, switch_to_private);
+                let _ = tx.send(update);
+                ctx.request_repaint();
+            });
+    }
+
+    fn poll_firewall_updates(&mut self) {
+        while let Ok(upd) = self.firewall_rx.try_recv() {
+            self.firewall_status = upd.status;
+            self.firewall_busy = false;
+            if let Some((msg, ok)) = upd.message {
+                self.state.push_activity(msg.clone());
+                self.firewall_feedback = Some((msg, ok));
+            }
+        }
+    }
+
+    pub(super) fn draw_firewall_banner(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: Palette,
+        tcp_port: u16,
+        udp_port: u16,
+        show_when_ok: bool,
+    ) -> bool {
+        match self.firewall_status.clone() {
+            FirewallStatus::Checking => {
+                if !show_when_ok {
+                    return false;
+                }
+                status_pill(ui, "Checking firewall…", pal.bg_card_high, pal.text_muted);
+                true
+            }
+            FirewallStatus::NoneOrInactive => {
+                if !show_when_ok {
+                    return false;
+                }
+                status_pill(
+                    ui,
+                    "Firewall: None active",
+                    pal.success_container,
+                    pal.success,
+                );
+                true
+            }
+            FirewallStatus::WindowsOk {
+                profile,
+                network_name,
+            } => {
+                if !show_when_ok {
+                    return false;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let net_label = if network_name.is_empty() {
+                        profile.clone()
+                    } else {
+                        format!("{network_name} • {profile}")
+                    };
+                    status_pill(
+                        ui,
+                        &format!("Firewall OK ({net_label})"),
+                        pal.success_container,
+                        pal.success,
+                    );
+                    let busy = self.firewall_busy;
+                    if !busy && secondary_btn(ui, pal, "Re-check").clicked() {
+                        self.spawn_firewall_check(tcp_port, udp_port, ui.ctx().clone());
+                    }
+                });
+                true
+            }
+            FirewallStatus::WindowsNeedsFix {
+                profile,
+                network_name,
+                is_public,
+                has_tcp_rule,
+                has_udp_rule,
+                ..
+            } => {
+                Frame::none()
+                    .fill(pal.warning_bg)
+                    .rounding(Rounding::same(12.0))
+                    .stroke(Stroke::new(1.0_f32, pal.warning_fg))
+                    .inner_margin(Margin::symmetric(14.0, 10.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        let net_part = if network_name.is_empty() {
+                            format!("{profile} profile")
+                        } else {
+                            format!("'{network_name}' ({profile} profile)")
+                        };
+                        let missing = match (has_tcp_rule, has_udp_rule) {
+                            (false, false) => format!("TCP {tcp_port} & UDP {udp_port}"),
+                            (false, true) => format!("TCP {tcp_port}"),
+                            (true, false) => format!("UDP {udp_port}"),
+                            (true, true) => "active profile".to_string(),
+                        };
+                        let headline = if is_public {
+                            format!(
+                                "Windows Firewall may block LiteLink on {net_part} — missing rule for {missing}"
+                            )
+                        } else {
+                            format!("Windows Firewall rule missing for {missing} on {net_part}")
+                        };
+                        ui.label(
+                            RichText::new(headline)
+                                .size(12.5)
+                                .strong()
+                                .color(pal.warning_fg),
+                        );
+                        if is_public {
+                            ui.add_space(4.0);
+                            ui.checkbox(
+                                &mut self.firewall_switch_private,
+                                RichText::new("Also switch this Wi-Fi network to Private (recommended for home Wi-Fi)")
+                                    .size(12.0)
+                                    .color(pal.text_primary),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if self.firewall_busy {
+                                status_pill(
+                                    ui,
+                                    "Waiting for Admin prompt…",
+                                    pal.bg_card_high,
+                                    pal.text_muted,
+                                );
+                            } else {
+                                if primary_btn(ui, pal, "Fix Firewall (Admin)").clicked() {
+                                    self.spawn_firewall_fix(tcp_port, udp_port, ui.ctx().clone());
+                                }
+                                if secondary_btn(ui, pal, "Re-check").clicked() {
+                                    self.spawn_firewall_check(tcp_port, udp_port, ui.ctx().clone());
+                                }
+                            }
+                            if let Some((msg, ok)) = &self.firewall_feedback {
+                                ui.label(
+                                    RichText::new(msg)
+                                        .size(12.0)
+                                        .color(if *ok { pal.success } else { pal.error }),
+                                );
+                            }
+                        });
+                    });
+                true
+            }
+            FirewallStatus::UfwActive | FirewallStatus::FirewalldActive => {
+                let fw_name = self.firewall_status.name();
+                let cmd = self
+                    .firewall_status
+                    .allow_command(tcp_port, udp_port)
+                    .unwrap_or_default();
+                Frame::none()
+                    .fill(pal.warning_bg)
+                    .rounding(Rounding::same(12.0))
+                    .stroke(Stroke::new(1.0_f32, pal.warning_fg))
+                    .inner_margin(Margin::symmetric(14.0, 10.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(
+                            RichText::new(format!(
+                                "{fw_name} firewall detected — allow TCP {tcp_port} & UDP {udp_port} to pair:"
+                            ))
+                            .size(12.5)
+                            .strong()
+                            .color(pal.warning_fg),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if self.firewall_busy {
+                                status_pill(
+                                    ui,
+                                    "Applying rules…",
+                                    pal.bg_card_high,
+                                    pal.text_muted,
+                                );
+                            } else {
+                                if primary_btn(ui, pal, "Allow Ports").clicked() {
+                                    self.spawn_firewall_fix(tcp_port, udp_port, ui.ctx().clone());
+                                }
+                                if secondary_btn(ui, pal, "Copy Command").clicked() {
+                                    let _ = crate::clipboard::write_system_clipboard(&cmd);
+                                    self.state.push_activity("Copied firewall allow command");
+                                }
+                                if secondary_btn(ui, pal, "Re-check").clicked() {
+                                    self.spawn_firewall_check(tcp_port, udp_port, ui.ctx().clone());
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(&cmd)
+                                .monospace()
+                                .size(11.5)
+                                .color(pal.text_primary),
+                        );
+                        if let Some((msg, ok)) = &self.firewall_feedback {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(msg)
+                                    .size(12.0)
+                                    .color(if *ok { pal.success } else { pal.error }),
+                            );
+                        }
+                    });
+                true
+            }
+        }
     }
 
     fn restore_window(&mut self, ctx: &egui::Context) {
@@ -394,6 +660,7 @@ impl eframe::App for LiteLinkApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         pump_tray_events();
         self.handle_tray_and_close(ctx);
+        self.poll_firewall_updates();
         ctx.request_repaint_after(Duration::from_millis(if self.window_hidden {
             500
         } else {
@@ -482,7 +749,7 @@ impl eframe::App for LiteLinkApp {
                             .map(|t| Instant::now() < t)
                             .unwrap_or(false);
                         if icon_btn_refresh(ui, pal, spinning).clicked() {
-                            self.refresh_status();
+                            self.refresh_status(ctx);
                         }
                     });
                 });

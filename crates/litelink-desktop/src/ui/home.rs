@@ -2,7 +2,6 @@ use eframe::egui::{self, pos2, Align, Layout, Margin, RichText, Rounding, Sense,
 use litelink_core::format_bytes;
 use litelink_core::protocol::{PhoneNotification, ServerMessage};
 
-use crate::clipboard::write_system_clipboard;
 use crate::state::{unix_now, ConnectedDevice};
 use crate::ui::app_info::FirewallStatus;
 use crate::ui::theme::{
@@ -30,50 +29,18 @@ impl LiteLinkApp {
                 )
             });
 
-        // Smart firewall warning banner ONLY when detected on Linux & no paired devices yet
-        if cfg!(target_os = "linux")
-            && paired_count == 0
-            && matches!(
-                self.firewall_status,
-                FirewallStatus::UfwActive | FirewallStatus::FirewalldActive
-            )
+        // Non-blocking firewall warning banner: always show on Windows if rules are
+        // missing or on Public Wi-Fi; on Linux show when active & no paired devices yet.
+        let show_fw_banner = self.firewall_status.is_windows()
+            || (cfg!(target_os = "linux")
+                && paired_count == 0
+                && matches!(
+                    self.firewall_status,
+                    FirewallStatus::UfwActive | FirewallStatus::FirewalldActive
+                ));
+        if show_fw_banner
+            && self.draw_firewall_banner(ui, pal, cfg.port, litelink_core::DISCOVERY_PORT, false)
         {
-            let udp_port = litelink_core::DISCOVERY_PORT;
-            let cmd = self
-                .firewall_status
-                .allow_command(cfg.port, udp_port)
-                .unwrap_or_default();
-            egui::Frame::none()
-                .fill(pal.warning_bg)
-                .rounding(Rounding::same(12.0))
-                .stroke(Stroke::new(1.0_f32, pal.warning_fg))
-                .inner_margin(Margin::symmetric(14.0, 10.0))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} firewall detected — allow TCP {} & UDP {} to pair:",
-                                self.firewall_status.name(),
-                                cfg.port,
-                                udp_port
-                            ))
-                            .size(12.5)
-                            .strong()
-                            .color(pal.warning_fg),
-                        );
-                        ui.label(
-                            RichText::new(&cmd)
-                                .monospace()
-                                .size(11.5)
-                                .color(pal.text_primary),
-                        );
-                        if secondary_btn(ui, pal, "Copy").clicked() {
-                            let _ = write_system_clipboard(&cmd);
-                            self.state.push_activity("Copied firewall allow command");
-                        }
-                    });
-                });
             ui.add_space(SPACE_MD);
         }
 

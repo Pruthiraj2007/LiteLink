@@ -12,7 +12,7 @@ Major UI/UX and reliability release across **Desktop (Windows & Linux)** and **A
 4. **Fixed `"Application not responding"` / `"Unknown is not responding"`:** Cached `lan_ip()` on a 15s background task (removed blocking `detect_lan_ip()` from the 250ms UI loop), set Wayland `.with_app_id("LiteLink")`, and bounded GTK tray event pumping.
 5. **Fixed QR Code Pairing & Scanning:** Pure-white 4-module quiet zone + HiDPI integer module scaling on Desktop, loopback IP warning, dual URI parsing (`litelink://pair?...` & `http(s)://ip:port/?token=...`), **Paste QR Link** fallback, and clear M3 Snackbar error reporting on Android.
 6. **Android Quick Settings Tile & Haptics:** New 1-tap `QuickClipboardTile` to push clipboard to your paired PC, plus subtle haptics and global Desktop drag-and-drop overlay.
-7. **Smart Linux Firewall Check:** Auto-detects active `ufw`/`firewalld` (no `sudo`) with a 1-click copy command to open `47890/tcp` and `47891/udp`.
+7. **Smart Windows & Linux Firewall Helper (Updated):** Non-blocking background check detects missing `TCP 47890` / `UDP 47891` rules and `Public` home Wi-Fi profiles on Windows with a **1-click `"Fix Firewall (Admin)"`** button (optional switch to `Private` + installer choice for `Private` vs `Private & Public`), plus `pkexec` **`"Allow Ports"`** on Linux (`ufw`/`firewalld`) alongside the copyable `sudo` command.
 
 ---
 

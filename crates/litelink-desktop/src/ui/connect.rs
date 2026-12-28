@@ -91,6 +91,9 @@ impl LiteLinkApp {
         });
 
         ui.add_space(SPACE_MD);
+        if self.draw_firewall_banner(ui, pal, port, litelink_core::DISCOVERY_PORT, false) {
+            ui.add_space(SPACE_MD);
+        }
 
         if wide_cols {
             ui.columns(2, |cols| {

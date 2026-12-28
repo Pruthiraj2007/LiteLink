@@ -5,7 +5,6 @@ use litelink_core::config::AppConfig;
 use litelink_core::protocol::PhoneNotification;
 
 use crate::autostart::set_start_with_windows;
-use crate::clipboard::write_system_clipboard;
 use crate::state::unix_now;
 use crate::ui::app_info::{APP_VERSION, CHANGELOG};
 use crate::ui::theme::{
@@ -156,38 +155,7 @@ impl LiteLinkApp {
             );
 
             ui.add_space(SPACE_SM);
-            if let Some(cmd) = self
-                .firewall_status
-                .allow_command(cfg.port, litelink_core::DISCOVERY_PORT)
-            {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!("{} allow command:", self.firewall_status.name()))
-                            .size(12.0)
-                            .color(pal.warning_fg),
-                    );
-                    ui.label(
-                        RichText::new(&cmd)
-                            .monospace()
-                            .size(11.5)
-                            .color(pal.text_primary),
-                    );
-                    if secondary_btn(ui, pal, "Copy").clicked() {
-                        let _ = write_system_clipboard(&cmd);
-                    }
-                });
-            } else {
-                let tip = if cfg!(target_os = "linux") {
-                    format!(
-                        "Tip: Allow TCP {} and UDP {} on your local firewall (ufw/firewalld).",
-                        cfg.port,
-                        litelink_core::DISCOVERY_PORT
-                    )
-                } else {
-                    "Tip: Set your Wi-Fi profile to Private in Windows Settings.".to_string()
-                };
-                ui.label(RichText::new(tip).size(12.0).color(pal.text_muted));
-            }
+            self.draw_firewall_banner(ui, pal, cfg.port, litelink_core::DISCOVERY_PORT, true);
         });
 
         ui.add_space(SPACE_MD);

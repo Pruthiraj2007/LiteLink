@@ -5,7 +5,8 @@
     Installs LiteLink to %LOCALAPPDATA%\Programs\LiteLink, creates Start Menu and
     optional Desktop shortcuts, and optionally enables Windows autostart.
     When run as Administrator, also creates (or removes on -Uninstall)
-    Private-network Windows Firewall rules for TCP 47890 and UDP 47891.
+    Windows Firewall inbound rules for TCP 47890 and UDP 47891 scoped to
+    your choice of Private or Private + Public networks.
     Pass -Uninstall to remove cleanly.
 #>
 param(
@@ -136,14 +137,45 @@ if ($AddAutostart) {
 }
 
 Write-Host "[4/4] Finishing setup..." -ForegroundColor Yellow
+$ActiveProfile = $null
+try {
+    $ActiveProfile = Get-NetConnectionProfile -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPv4Connectivity -ne 'Disconnected' } |
+        Sort-Object @{ Expression = { if ($_.InterfaceAlias -match 'Wi-Fi|WiFi|WLAN') { 0 } else { 1 } } } |
+        Select-Object -First 1
+} catch {}
+
+if ($ActiveProfile) {
+    $Cat = "$($ActiveProfile.NetworkCategory)"
+    $PName = "$($ActiveProfile.Name)"
+    if ($Cat -eq "Public") {
+        Write-Host "  Note: Active network '$PName' is set to Public (Windows blocks Private-only rules on Public Wi-Fi)." -ForegroundColor Yellow
+    } else {
+        Write-Host "  Active network '$PName' is set to $Cat." -ForegroundColor Gray
+    }
+}
+
 if ($IsAdmin) {
+    $RuleProfile = "private"
+    if ($ActiveProfile -and "$($ActiveProfile.NetworkCategory)" -eq "Public") {
+        if ($Silent) {
+            $RuleProfile = "private,public"
+        } else {
+            $fwChoice = Read-Host "Allow LiteLink on Public networks too (needed for '$($ActiveProfile.Name)')? [Y/n]"
+            if ($fwChoice -notmatch '^[nN]') { $RuleProfile = "private,public" }
+        }
+    } elseif (-not $Silent) {
+        $fwChoice = Read-Host "Allow LiteLink on Private & Public networks (instead of Private only)? [y/N]"
+        if ($fwChoice -match '^[yY]') { $RuleProfile = "private,public" }
+    }
     netsh advfirewall firewall delete rule name="LiteLink Sync (TCP 47890)" | Out-Null
     netsh advfirewall firewall delete rule name="LiteLink Discovery (UDP 47891)" | Out-Null
-    netsh advfirewall firewall add rule name="LiteLink Sync (TCP 47890)" dir=in action=allow protocol=TCP localport=47890 profile=private | Out-Null
-    netsh advfirewall firewall add rule name="LiteLink Discovery (UDP 47891)" dir=in action=allow protocol=UDP localport=47891 profile=private | Out-Null
-    Write-Host "  Added Windows Firewall rules for Private networks (TCP 47890, UDP 47891)." -ForegroundColor Gray
+    netsh advfirewall firewall add rule name="LiteLink Sync (TCP 47890)" dir=in action=allow protocol=TCP localport=47890 profile=$RuleProfile | Out-Null
+    netsh advfirewall firewall add rule name="LiteLink Discovery (UDP 47891)" dir=in action=allow protocol=UDP localport=47891 profile=$RuleProfile | Out-Null
+    Write-Host "  Added Windows Firewall rules for profile '$RuleProfile' (TCP 47890, UDP 47891)." -ForegroundColor Gray
 } else {
     Write-Host "  Note: Not running as Administrator; skipping Windows Firewall rules." -ForegroundColor DarkGray
+    Write-Host "  Tip: After launch, click 'Fix Firewall (Admin)' inside LiteLink if your phone cannot connect." -ForegroundColor DarkGray
 }
 Write-Host ""
 Write-Host "LiteLink installed successfully!" -ForegroundColor Green
