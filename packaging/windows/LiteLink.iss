@@ -1,8 +1,8 @@
 ; LiteLink Inno Setup 6 Installer Script
-; Build locally: ISCC.exe /DMyAppVersion=0.5.1 packaging\windows\LiteLink.iss
+; Build locally: ISCC.exe /DMyAppVersion=1.0.0 packaging\windows\LiteLink.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.5.1"
+  #define MyAppVersion "1.0.0"
 #endif
 
 #define MyAppName "LiteLink"

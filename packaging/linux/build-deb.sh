@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-0.5.0}"
+VERSION="${1:-1.0.0}"
 OUT_DIR="${2:-dist}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -65,7 +65,7 @@ Description: Ultra-lightweight phone-to-PC ecosystem built in Rust
  Bluetooth discovery, Ring PC, fast-charging telemetry, and media controls.
 EOF
 
-OUT_DEB="${OUT_DIR}/litelink_${VERSION}_amd64.deb"
+OUT_DEB="${OUT_DIR}/LiteLink-v${VERSION}-Linux-amd64.deb"
 dpkg-deb --build --root-owner-group "${PKG_ROOT}" "${OUT_DEB}"
 echo "Built ${OUT_DEB}"
 

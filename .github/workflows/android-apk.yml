@@ -66,9 +66,16 @@ jobs:
 
       - name: Stage APK outputs
         run: |
+          CARGO_VER="$(awk -F'"' '/^\[workspace\.package\]/{in_ws=1; next} /^\[/{in_ws=0} in_ws && /^version[[:space:]]*=/{print $2; exit}' ../Cargo.toml)"
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="${CARGO_VER:-1.0.0}"
+          fi
+          echo "Staging Android APKs for version: ${VER}"
           mkdir -p out
-          cp app/build/outputs/apk/release/app-universal-release.apk out/LiteLink-Android-Universal.apk
-          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk out/LiteLink-Android-arm64-v8a.apk
+          cp app/build/outputs/apk/release/app-universal-release.apk "out/LiteLink-v${VER}-Android-Universal.apk"
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "out/LiteLink-v${VER}-Android-arm64-v8a.apk"
           ls -lh out/
 
       - name: Upload LiteLink Release APKs

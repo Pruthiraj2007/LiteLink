@@ -48,7 +48,7 @@ jobs:
           Write-Host "Packaging Windows version: $ver"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$ver" packaging\windows\LiteLink.iss
-          Copy-Item target\release\litelink-desktop.exe dist\litelink-desktop.exe -Force
+          Copy-Item target\release\litelink-desktop.exe "dist\LiteLink-v$ver-Windows-x64.exe" -Force
           Compress-Archive -Path target\release\litelink-desktop.exe,assets\icon.ico,packaging\windows\install.ps1,LICENSE,README.md -DestinationPath "dist\LiteLink-v$ver-Windows-x64-Portable.zip" -Force
 
       - name: Upload Windows artifacts
@@ -127,6 +127,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download Windows, Linux & Android artifacts
         uses: actions/download-artifact@v4
         with:
@@ -143,6 +146,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          name: LiteLink ${{ github.ref_name }} — Phone-to-PC Ecosystem
+          body_path: .github/RELEASE_NOTES.md
           files: release-assets/*
-          generate_release_notes: true
+          generate_release_notes: false
           fail_on_unmatched_files: true
