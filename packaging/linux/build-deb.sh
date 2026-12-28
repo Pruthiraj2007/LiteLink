@@ -177,7 +177,18 @@ Description: Ultra-lightweight phone-to-PC ecosystem built in Rust
 EOF
 
 OUT_DEB="${OUT_DIR}/LiteLink-v${VERSION}-Linux-amd64.deb"
-dpkg-deb --build --root-owner-group "${PKG_ROOT}" "${OUT_DEB}"
+if command -v dpkg-deb >/dev/null 2>&1; then
+  dpkg-deb --build --root-owner-group "${PKG_ROOT}" "${OUT_DEB}"
+else
+  DEB_STAGE="${WORK_DIR}/deb-ar"
+  mkdir -p "${DEB_STAGE}"
+  printf '2.0\n' > "${DEB_STAGE}/debian-binary"
+  tar --owner=0 --group=0 --numeric-owner -czf "${DEB_STAGE}/control.tar.gz" -C "${PKG_ROOT}/DEBIAN" .
+  tar --owner=0 --group=0 --numeric-owner -czf "${DEB_STAGE}/data.tar.gz" -C "${PKG_ROOT}" --exclude='./DEBIAN' .
+  rm -f "${OUT_DEB}"
+  (cd "${DEB_STAGE}" && ar rcs "${DEB_STAGE}/pkg.deb" debian-binary control.tar.gz data.tar.gz)
+  mv "${DEB_STAGE}/pkg.deb" "${OUT_DEB}"
+fi
 echo "Built ${OUT_DEB}"
 
 # ---------------------------------------------------------------------------
