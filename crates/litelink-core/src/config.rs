@@ -37,6 +37,8 @@ pub struct AppConfig {
     pub theme_mode: String, // "dark" | "light"
     #[serde(default = "generate_token")]
     pub qr_pair_token: String,
+    #[serde(default)]
+    pub onboarding_completed: bool,
     pub download_dir: String,
     pub outbox_dir: String,
     #[serde(default)]
@@ -56,6 +58,7 @@ impl AppConfig {
             start_with_windows: false,
             theme_mode: default_theme_mode(),
             qr_pair_token: generate_token(),
+            onboarding_completed: false,
             download_dir,
             outbox_dir,
             paired_devices: Vec::new(),

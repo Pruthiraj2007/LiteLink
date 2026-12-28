@@ -15,6 +15,8 @@ mod single_instance;
 mod state;
 #[cfg(feature = "gui")]
 mod tray;
+#[cfg(feature = "gui")]
+mod ui;
 mod updater;
 
 use anyhow::Result;
@@ -73,6 +75,19 @@ fn main() -> Result<()> {
         folder_watch::run_outbox_watcher(outbox_state).await;
     });
 
+    let ip_state = state.clone();
+    rt.spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+        loop {
+            interval.tick().await;
+            let st = ip_state.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                st.refresh_lan_ip();
+            })
+            .await;
+        }
+    });
+
     #[cfg(feature = "gui")]
     if !force_headless {
         let tray = tray::TrayHandle::init(state.clone());
@@ -85,6 +100,7 @@ fn main() -> Result<()> {
         };
         let options = eframe::NativeOptions {
             viewport: eframe::egui::ViewportBuilder::default()
+                .with_app_id("LiteLink")
                 .with_inner_size([960.0, 640.0])
                 .with_min_inner_size([760.0, 520.0])
                 .with_title("LiteLink")

@@ -122,12 +122,15 @@ impl TrayHandle {
 }
 
 /// Non-blocking pump for Linux GTK tray menu events (no-op on Windows).
+/// Capped at 8 iterations per frame so GTK events cannot starve egui rendering.
 pub fn pump_tray_events() {
     #[cfg(target_os = "linux")]
     {
         if gtk::is_initialized_main_thread() {
-            while gtk::events_pending() {
+            let mut iters = 0usize;
+            while iters < 8 && gtk::events_pending() {
                 gtk::main_iteration_do(false);
+                iters += 1;
             }
         }
     }
