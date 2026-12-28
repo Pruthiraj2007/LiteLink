@@ -114,7 +114,13 @@ fn run_clipboard_owner(rx: mpsc::Receiver<ClipCmd>, state: Option<AppState>) {
                     }
                 }
 
-                let res = clipboard.as_mut().unwrap().set_text(text);
+                let res = if let Some(cb) = clipboard.as_mut() {
+                    cb.set_text(text)
+                } else {
+                    Err(arboard::Error::Unknown {
+                        description: "Clipboard handle unavailable".to_string(),
+                    })
+                };
                 if res.is_err() {
                     // Drop handle so the next attempt re-initializes cleanly.
                     clipboard = None;

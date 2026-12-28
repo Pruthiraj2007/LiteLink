@@ -74,7 +74,7 @@ object Prefs {
         val deviceId = p.getString("pc_id", "")?.trim().orEmpty()
         return PairedPc(
             deviceId = deviceId,
-            name = p.getString("pc_name", "Windows PC") ?: "Windows PC",
+            name = p.getString("pc_name", "LiteLink PC") ?: "LiteLink PC",
             ip = ip,
             port = p.getInt("pc_port", 47890),
             token = token

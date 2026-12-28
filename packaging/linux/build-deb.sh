@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-1.0.5}"
+VERSION="${1:-1.0.6}"
 OUT_DIR="${2:-dist}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -37,6 +37,80 @@ if [[ -f "${REPO_ROOT}/assets/logo-256.png" ]]; then
 fi
 install -m 644 "${REPO_ROOT}/LICENSE" "${PKG_ROOT}/usr/share/doc/litelink/LICENSE"
 
+cat > "${PKG_ROOT}/DEBIAN/prerm" <<'PRERM'
+#!/usr/bin/env bash
+set -e
+
+stop_user_service() {
+  local action="$1"
+  command -v systemctl >/dev/null 2>&1 || return 0
+  if [ "$(id -u)" -ne 0 ]; then
+    systemctl --user stop litelink.service >/dev/null 2>&1 || true
+    if [ "${action}" = "remove" ]; then
+      systemctl --user disable litelink.service >/dev/null 2>&1 || true
+    fi
+    return 0
+  fi
+  for runtime_dir in /run/user/*; do
+    [ -S "${runtime_dir}/bus" ] || continue
+    local uid user_name
+    uid="$(basename "${runtime_dir}")"
+    case "${uid}" in
+      ''|*[!0-9]*) continue ;;
+    esac
+    user_name="$(id -un "${uid}" 2>/dev/null || true)"
+    [ -n "${user_name}" ] || continue
+    if command -v runuser >/dev/null 2>&1; then
+      runuser -u "${user_name}" -- env \
+        "XDG_RUNTIME_DIR=${runtime_dir}" \
+        "DBUS_SESSION_BUS_ADDRESS=unix:path=${runtime_dir}/bus" \
+        systemctl --user stop litelink.service >/dev/null 2>&1 || true
+      if [ "${action}" = "remove" ]; then
+        runuser -u "${user_name}" -- env \
+          "XDG_RUNTIME_DIR=${runtime_dir}" \
+          "DBUS_SESSION_BUS_ADDRESS=unix:path=${runtime_dir}/bus" \
+          systemctl --user disable litelink.service >/dev/null 2>&1 || true
+      fi
+    elif command -v su >/dev/null 2>&1; then
+      su -s /bin/sh "${user_name}" -c \
+        "XDG_RUNTIME_DIR='${runtime_dir}' DBUS_SESSION_BUS_ADDRESS='unix:path=${runtime_dir}/bus' systemctl --user stop litelink.service" \
+        >/dev/null 2>&1 || true
+      if [ "${action}" = "remove" ]; then
+        su -s /bin/sh "${user_name}" -c \
+          "XDG_RUNTIME_DIR='${runtime_dir}' DBUS_SESSION_BUS_ADDRESS='unix:path=${runtime_dir}/bus' systemctl --user disable litelink.service" \
+          >/dev/null 2>&1 || true
+      fi
+    fi
+  done
+}
+
+stop_process() {
+  # Linux /proc/<pid>/comm is truncated to 15 chars ("litelink-deskto").
+  local comm_name="litelink-deskto"
+  if command -v pkill >/dev/null 2>&1; then
+    pkill -x "${comm_name}" >/dev/null 2>&1 || true
+  fi
+  if command -v pgrep >/dev/null 2>&1; then
+    local waited=0
+    while pgrep -x "${comm_name}" >/dev/null 2>&1 && [ "${waited}" -lt 20 ]; do
+      sleep 0.1
+      waited=$((waited + 1))
+    done
+    if pgrep -x "${comm_name}" >/dev/null 2>&1; then
+      pkill -9 -x "${comm_name}" >/dev/null 2>&1 || true
+    fi
+  fi
+}
+
+case "${1:-}" in
+  remove|upgrade|deconfigure)
+    stop_user_service "${1}"
+    stop_process
+    ;;
+esac
+PRERM
+chmod 755 "${PKG_ROOT}/DEBIAN/prerm"
+
 cat > "${PKG_ROOT}/DEBIAN/postinst" <<'POSTINST'
 #!/usr/bin/env bash
 set -e
@@ -49,6 +123,43 @@ fi
 POSTINST
 chmod 755 "${PKG_ROOT}/DEBIAN/postinst"
 
+cat > "${PKG_ROOT}/DEBIAN/postrm" <<'POSTRM'
+#!/usr/bin/env bash
+set -e
+case "${1:-}" in
+  remove|purge)
+    if command -v update-desktop-database >/dev/null 2>&1; then
+      update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+      gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+    fi
+    if command -v systemctl >/dev/null 2>&1 && [ "$(id -u)" -eq 0 ]; then
+      for runtime_dir in /run/user/*; do
+        [ -S "${runtime_dir}/bus" ] || continue
+        uid="$(basename "${runtime_dir}")"
+        case "${uid}" in
+          ''|*[!0-9]*) continue ;;
+        esac
+        user_name="$(id -un "${uid}" 2>/dev/null || true)"
+        [ -n "${user_name}" ] || continue
+        if command -v runuser >/dev/null 2>&1; then
+          runuser -u "${user_name}" -- env \
+            "XDG_RUNTIME_DIR=${runtime_dir}" \
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=${runtime_dir}/bus" \
+            systemctl --user daemon-reload >/dev/null 2>&1 || true
+        elif command -v su >/dev/null 2>&1; then
+          su -s /bin/sh "${user_name}" -c \
+            "XDG_RUNTIME_DIR='${runtime_dir}' DBUS_SESSION_BUS_ADDRESS='unix:path=${runtime_dir}/bus' systemctl --user daemon-reload" \
+            >/dev/null 2>&1 || true
+        fi
+      done
+    fi
+    ;;
+esac
+POSTRM
+chmod 755 "${PKG_ROOT}/DEBIAN/postrm"
+
 cat > "${PKG_ROOT}/DEBIAN/control" <<EOF
 Package: litelink
 Version: ${VERSION}
@@ -56,7 +167,7 @@ Section: net
 Priority: optional
 Architecture: amd64
 Maintainer: Pruthiraj Lenka <pruthirajlenka.rion@gmail.com>
-Depends: libc6, libgtk-3-0, libglib2.0-0, libayatana-appindicator3-1, libxkbcommon0, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libx11-6
+Depends: libc6, libgtk-3-0, libglib2.0-0, libayatana-appindicator3-1, libxkbcommon0, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libx11-6, libwayland-client0
 Recommends: libnotify-bin, playerctl, bluez, wl-clipboard | xclip, wtype | ydotool
 Homepage: https://github.com/Pruthiraj2007/LiteLink
 Description: Ultra-lightweight phone-to-PC ecosystem built in Rust
@@ -66,7 +177,18 @@ Description: Ultra-lightweight phone-to-PC ecosystem built in Rust
 EOF
 
 OUT_DEB="${OUT_DIR}/LiteLink-v${VERSION}-Linux-amd64.deb"
-dpkg-deb --build --root-owner-group "${PKG_ROOT}" "${OUT_DEB}"
+if command -v dpkg-deb >/dev/null 2>&1; then
+  dpkg-deb --build --root-owner-group "${PKG_ROOT}" "${OUT_DEB}"
+else
+  DEB_STAGE="${WORK_DIR}/deb-ar"
+  mkdir -p "${DEB_STAGE}"
+  printf '2.0\n' > "${DEB_STAGE}/debian-binary"
+  tar --owner=0 --group=0 --numeric-owner -czf "${DEB_STAGE}/control.tar.gz" -C "${PKG_ROOT}/DEBIAN" .
+  tar --owner=0 --group=0 --numeric-owner -czf "${DEB_STAGE}/data.tar.gz" -C "${PKG_ROOT}" --exclude='./DEBIAN' .
+  rm -f "${OUT_DEB}"
+  (cd "${DEB_STAGE}" && ar rcs "${DEB_STAGE}/pkg.deb" debian-binary control.tar.gz data.tar.gz)
+  mv "${DEB_STAGE}/pkg.deb" "${OUT_DEB}"
+fi
 echo "Built ${OUT_DEB}"
 
 # ---------------------------------------------------------------------------

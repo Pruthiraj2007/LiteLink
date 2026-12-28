@@ -2,81 +2,105 @@
 
 All notable changes to **LiteLink** are documented in this file.
 
-## [Unreleased]
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-### Added
-- **Zero-dependency GitHub Pages download site** (`site/`): Stitch-matched Dark/Light theme toggle, OS auto-detection (Windows / Linux / Android), live GitHub Releases API lookup with graceful fallback, copyable `SHA256SUMS.txt` verification snippets, and collapsible Google Play Protect sideloading guide
-- **Automated GitHub Pages workflow** (`.github/workflows/pages.yml`) and release publishing automation for tagged builds (`v*`)
+---
 
-### Security & Reliability
-- Hardened pairing & PIN handling (random cryptographic 6-digit PIN with TTL, constant-time compare, rate limiting & lockout/rotation, 300s pending request TTL)
-- Scoped HTTP body size limits (`/api/upload` streaming only; tight JSON limits on pairing & clipboard)
-- Atomic `config.json` writes with `.bak` preservation on parse failure
-- Leak-safe download transfer tracking (`Drop` guard) and atomic upload destination allocation
-- Android reliability improvements (screen-off Wi-Fi lock & WS keepalive, Android 15 FGS `onTimeout()`, main-thread clipboard write, MediaStore Downloads handling, Share Sheet delegating through foreground service)
-- Desktop UI & Linux polish (Wayland clipboard owner thread, `playerctl`/`pactl` media handling, icon-based media controls, updated Files & progress UI, explicit SHA-256 verification badge in updater)
+## [v1.0.6] - 2026-12-28
+
+### Fixed
+- **Android launch crash (API 26+):** Replaced `painterResource(id = R.mipmap.ic_launcher)` (adaptive icon XML unsupported by Compose `painterResource`) with a gradient `Box` and untinted `R.drawable.ic_launcher_foreground` vector in `MainActivity.kt`.
+- **Android Linux/macOS UDP discovery:** Accepted all desktop platforms (`platform != "android" && platform != "ios"`) instead of filtering strictly for `"windows"`, and replaced hardcoded `"Windows PC"` fallbacks with `"LiteLink PC"`.
+- **Android stale paired state & contract bugs:** Added `pairedPcInitialized` so unpairing and `401` token revocation update the UI immediately; handled `status: "not_found"` immediately during pairing polls instead of waiting 90 seconds.
+- **Android 14/15 foreground service safety:** Guarded `startForeground` / `startForegroundService` against `SecurityException` and `ForegroundServiceStartNotAllowedException`, added `stopForeground` in `onTimeout`, and guarded nullable notification extras and media-key calls.
+- **Linux headless → GUI handoff:** Added loopback-only `POST /api/internal/handoff` and mode reporting on `GET /api/internal/show` (`{"mode":"gui"|"headless"}`) plus mode tracking in `litelink.lock`, so launching the GUI cleanly hands off from `litelink.service` instead of silently exiting `0`.
+- **Linux uninstall & upgrade reliability (`install.sh` & `build-deb.sh`):** Fixed the 15-character Linux `comm` bug (`pkill -x "litelink-desktop"` never matched `litelink-deskto`), stopped `litelink.service` before upgrading, added `systemctl --user daemon-reload` / `reset-failed` on uninstall, and added `DEBIAN/prerm` & `postrm` scripts plus `libwayland-client0` to `Depends:`.
+- **Linux default hostname:** Updated `detect_device_name()` to read `/etc/hostname` and `/proc/sys/kernel/hostname` on Linux, falling back to `"Linux-PC"` instead of `"Windows-PC"`.
+- **Windows uninstall & background persistence (`LiteLink.iss` & `install.ps1`):** Added forced `taskkill.exe /F /T /IM litelink-desktop.exe` before install/uninstall, unconditional removal of `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\LiteLink` (even when enabled in-app), `[UninstallDelete]` for `{app}`, and a 2-second exit-wait loop in `install.ps1`.
+- **Wayland clipboard & terminal list:** Enabled `arboard`'s `wayland-data-control` feature on Linux (removing the unsafe `unwrap()`), added `foot`, `ghostty`, `wezterm`, and `xfce4-terminal` fallbacks to the updater, and removed the unused `InstanceGuard` re-export warning.
+- **CI clarity (`.github/workflows/android-apk.yml`):** Replaced the misleading debug-fallback log message with an explicit `::error::` and `exit 1` when release signing secrets are unset.
 
 ### Changed
-- Rewrote `docs/ANDROID_PROTOCOL.md` to accurately reflect `server.rs` and `protocol.rs`
-- Synced `README.md`, `CHANGELOG.md`, and `docs/ROADMAP.md` with v0.5.0 artifacts and current status
+- Rewrote and standardized all Markdown documentation (`README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `docs/ANDROID_PROTOCOL.md`, `docs/ROADMAP.md`, `.github/RELEASE_NOTES.md`) for `v1.0.6`.
+
+---
+
+## [v1.0.5] - 2026-12-28
+
+### Added
+- **7 curated themes** across Desktop and Android (Midnight Dark, Daylight Light, AMOLED Black, Ocean Blue, Nord Frost, Forest Emerald, Sunset Ember).
+- **Laptop-generated 6-digit PIN → Phone pairing** (`POST /api/pair/pin` and Android Connect card).
+- **Home page refresh button** across Desktop and Android.
+- **Unified brand logo** across Android adaptive icon, in-app header, Windows `.exe`, Linux launcher, and website.
+
+### Fixed
+- Closed cleanly on window exit by default (`close_to_tray = false`) with optional tray/background toggles.
+- Fixed phone volume controls (`setStreamVolume` + `FLAG_SHOW_UI` and saved mute/unmute tracking).
+- Improved QR pairing validation, timeouts, and error messages.
+- Improved notification extraction (`EXTRA_BIG_TEXT`, `EXTRA_TEXT_LINES`) with automatic listener rebind recovery.
+- Stopped repeated clipboard copy toasts on reconnect.
+
+---
+
+## [v1.0.4] - 2026-12-27
+
+### Fixed
+- Woke hidden `egui` event loop and restored window reliably from system tray or relaunch.
+
+---
+
+## [v1.0.3] - 2026-12-27
+
+### Changed
+- Patch release alignment and packaging consistency.
+
+---
+
+## [v1.0.0] - 2026-12-27
+
+### Added
+- Unified release artifact naming across Windows, Linux, and Android.
+- Zero-dependency GitHub Pages download site (`site/`) and automated release publishing (`desktop-release.yml`, `pages.yml`).
+- Hardened pairing/PIN rate limiting, scoped HTTP body limits, atomic `config.json` writes with `.bak` recovery, and leak-safe transfer tracking.
+
+---
 
 ## [v0.5.0] - 2026-12-27
 
 ### Added
-- **Universal Linux self-extracting installer** (`LiteLink-v0.5.0-Linux-x64-Setup.run`) for Debian, Ubuntu, Fedora, Arch, Omarchy, and custom distros
-- **Signed release Android APKs** split into `LiteLink-Android-arm64-v8a.apk` (recommended) and `LiteLink-Android-Universal.apk`
-- **SHA-256 verified desktop updater** with GitHub API headers, request timeouts, `CREATE_NO_WINDOW` on Windows, direct APK URL support, and actionable error messages
-- **Embedded LiteLink branding** across Windows executable (`icon.ico`), desktop window, system tray, and Android launcher icon
-- **Automated `SHA256SUMS.txt`** checksum generation covering all Windows, Linux, and Android artifacts
+- Universal Linux self-extracting installer (`Setup.run`) and signed split Android APKs (`arm64-v8a` & `Universal`).
+- SHA-256 verified desktop updater with `SHA256SUMS.txt` generation.
+- Embedded LiteLink icon across Windows, Linux, and Android.
 
 ### Fixed
-- Dropped hard `libxdo.so.3` shared library dependency on Linux and added `ldd` installer preflight check
-- Fixed Linux tray and `.deb` packaging (`litelink_0.5.0_amd64.deb`)
+- Dropped hard `libxdo.so.3` dependency on Linux and added `ldd` preflight check.
+
+---
 
 ## [v0.4.0] - 2026-12-27
 
 ### Added
-- **Linux port** with native integrations (`bluetoothctl`, `playerctl`/`pactl`, `notify-send`, `~/.config/autostart/litelink.desktop`, file-lock single instance)
-- **Windows & Linux installers and setup wizards:**
-  - Windows: Inno Setup 6 GUI wizard (`packaging/windows/LiteLink.iss`) + PowerShell interactive wizard (`packaging/windows/install.ps1`)
-  - Linux: Interactive setup wizard (`packaging/linux/install.sh`), `.deb` packager (`packaging/linux/build-deb.sh`), `.desktop` launcher & systemd user service
-- **Brand identity & assets:** `assets/logo.svg`, `assets/logo-256.png`, `assets/icon.ico`, `assets/banner.svg`
-- **Community & governance docs:** InkMD-inspired `README.md`, `LICENSE` (MIT), `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`
-- **PC Media Remote** on Android (Prev, Play/Pause, Next, Vol-, Mute, Vol+) with `KEYEVENTF_EXTENDEDKEY` + hardware scan codes for reliable Spotify Desktop control
-- **Ring PC** audible Windows chime + Toast alert triggered from Android
-- **Upload & download progress bars** (`%` + `X MB / Y MB`) on both Windows and Android
-- **Single-instance lock** so relaunching LiteLink wakes the existing tray window instead of spawning duplicate processes
-- **6-digit Pair PIN** display & manual code input box on Windows (`POST /api/pair/pin`)
-- **Automated Multi-OS Release workflow** (`.github/workflows/desktop-release.yml`) building Windows & Linux binaries + `SHA256SUMS.txt`
+- Linux port with native integrations (`bluetoothctl`, `playerctl`/`pactl`, `notify-send`, XDG autostart, flock single instance).
+- Inno Setup 6 Windows wizard, PowerShell wizard, Linux `install.sh` / `.deb` packager, and systemd user service.
+- PC Media Remote, Ring PC, transfer progress bars, 6-digit Pair PIN, and single-instance lock.
 
-### Fixed
-- Fixed left navigation sidebar overlap caused by `egui::Ui::columns(2)` inside `Layout::bottom_up`
-- Added `← Home` back button on desktop sub-pages
+---
 
 ## [v0.3.0] - 2026-12-26
 
 ### Added
-- **Stitch Dark & Light Design System** across Windows and Android with live theme toggle
-- **Instant QR code pairing** (`POST /api/pair/qr`) with offline portrait ZXing camera scanner
-- **Active Wi-Fi subnet scanner** (`GET /api/info`) + `WifiManager.MulticastLock`
-- **4-tab Android Companion UI** (`Home`, `Connect`, `Files`, `Settings`) with Material Rounded icons
-- **Hide Windows console window** in release GUI builds (`windows_subsystem = "windows"`)
-- **Crisp integer-pixel QR rendering** with ISO 4-module quiet zone
+- Stitch Dark & Light design system, instant QR pairing with offline ZXing scanner, active Wi-Fi subnet scanner, and 4-tab Android Companion UI.
+
+---
 
 ## [v0.2.0] - 2026-12-25
 
 ### Added
-- **Native Windows Bluetooth discovery** (`bthprops.cpl`, zero extra crates)
-- **Persistent paired-device registry** with per-device 192-bit auth tokens
-- **System tray icon**, close-to-tray, Windows Toast notifications, and login autostart
-- **Watched `Outbox` folder** for automatic file syncing
-- **GitHub Actions Android APK workflow** (`.github/workflows/android-apk.yml`)
+- Windows Bluetooth discovery (`bthprops.cpl`), persistent paired-device registry, system tray icon, toast notifications, autostart, and watched `Outbox/` folder.
+
+---
 
 ## [v0.1.0] - 2026-12-25
 
 ### Added
-- Initial Rust Cargo workspace (`litelink-core` + `litelink-desktop`)
-- Constant **64 KB streaming** file upload/download engine
-- Two-way clipboard sync with SHA-256 echo-loop suppression
-- UDP LAN auto-discovery on port `47891`
-- Kotlin + Jetpack Compose Android companion scaffold
+- Initial Rust workspace (`litelink-core` + `litelink-desktop`), 64 KB streaming transfers, clipboard sync, UDP discovery (`:47891`), and Kotlin Compose Android scaffold.

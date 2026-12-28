@@ -285,6 +285,10 @@ pub fn launch_installer(path: &Path) -> Result<Option<String>, String> {
                 ("konsole", &["-e"]),
                 ("kitty", &[]),
                 ("alacritty", &["-e"]),
+                ("foot", &[]),
+                ("ghostty", &["-e"]),
+                ("wezterm", &["start", "--"]),
+                ("xfce4-terminal", &["-e"]),
             ];
             for (term, args) in candidates {
                 let mut cmd = Command::new(term);

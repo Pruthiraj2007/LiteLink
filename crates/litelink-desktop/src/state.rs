@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -13,7 +14,7 @@ use litelink_core::protocol::{
 };
 use litelink_core::security::{constant_time_eq, hash_text};
 use litelink_core::MAX_HISTORY_ITEMS;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Notify};
 
 pub const PIN_TTL_SECS: u64 = 300;
 pub const PAIRING_REQUEST_TTL_SECS: u64 = 300;
@@ -196,6 +197,8 @@ impl RuntimeData {
 pub struct AppState {
     inner: Arc<Mutex<RuntimeData>>,
     tx: broadcast::Sender<ServerMessage>,
+    is_headless: Arc<AtomicBool>,
+    handoff_notify: Arc<Notify>,
 }
 
 impl AppState {
@@ -250,7 +253,25 @@ impl AppState {
         Ok(Self {
             inner: Arc::new(Mutex::new(inner)),
             tx,
+            is_headless: Arc::new(AtomicBool::new(false)),
+            handoff_notify: Arc::new(Notify::new()),
         })
+    }
+
+    pub fn set_headless(&self, headless: bool) {
+        self.is_headless.store(headless, Ordering::Relaxed);
+    }
+
+    pub fn is_headless(&self) -> bool {
+        self.is_headless.load(Ordering::Relaxed)
+    }
+
+    pub fn trigger_handoff(&self) {
+        self.handoff_notify.notify_one();
+    }
+
+    pub async fn wait_for_handoff(&self) {
+        self.handoff_notify.notified().await;
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ServerMessage> {
@@ -1039,9 +1060,49 @@ fn save_config_to(path: &Path, cfg: &AppConfig) -> Result<()> {
 }
 
 fn detect_device_name() -> String {
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "Windows-PC".to_string())
+    detect_device_name_from(
+        std::env::var("COMPUTERNAME").ok(),
+        std::env::var("HOSTNAME").ok(),
+        &["/etc/hostname", "/proc/sys/kernel/hostname"],
+    )
+}
+
+fn default_device_name_fallback() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "Linux-PC"
+    } else if cfg!(target_os = "windows") {
+        "Windows-PC"
+    } else {
+        "Desktop-PC"
+    }
+}
+
+fn detect_device_name_from(
+    computer_name: Option<String>,
+    hostname_env: Option<String>,
+    hostname_files: &[&str],
+) -> String {
+    for candidate in [computer_name, hostname_env].into_iter().flatten() {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    for path in hostname_files {
+        if let Ok(content) = std::fs::read_to_string(path) {
+            let trimmed = content.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    let _ = hostname_files;
+
+    default_device_name_fallback().to_string()
 }
 
 pub fn unix_now() -> u64 {
@@ -1096,6 +1157,8 @@ mod tests {
         AppState {
             inner: Arc::new(Mutex::new(inner)),
             tx,
+            is_headless: Arc::new(AtomicBool::new(false)),
+            handoff_notify: Arc::new(Notify::new()),
         }
     }
 
@@ -1209,5 +1272,45 @@ mod tests {
         let (_reloaded, warn2) = load_or_init_config(&cfg_path, &dl_dir, &out_dir).unwrap();
         assert!(warn2.is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detect_device_name_prefers_env_then_files_then_fallback() {
+        assert_eq!(
+            detect_device_name_from(Some("ENV-PC".into()), Some("HOST-PC".into()), &[]),
+            "ENV-PC"
+        );
+        assert_eq!(
+            detect_device_name_from(Some("   ".into()), Some("HOST-PC".into()), &[]),
+            "HOST-PC"
+        );
+
+        let expected_fallback = if cfg!(target_os = "linux") {
+            "Linux-PC"
+        } else if cfg!(target_os = "windows") {
+            "Windows-PC"
+        } else {
+            "Desktop-PC"
+        };
+        assert_eq!(
+            detect_device_name_from(None, Some("".into()), &[]),
+            expected_fallback
+        );
+
+        #[cfg(target_os = "linux")]
+        {
+            let dir = make_temp_dir("hostname");
+            let empty_file = dir.join("empty_hostname");
+            let real_file = dir.join("hostname");
+            std::fs::write(&empty_file, "   \n").unwrap();
+            std::fs::write(&real_file, "arch-box\n").unwrap();
+            let empty_str = empty_file.to_string_lossy().to_string();
+            let real_str = real_file.to_string_lossy().to_string();
+            assert_eq!(
+                detect_device_name_from(None, None, &[&empty_str, &real_str]),
+                "arch-box"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

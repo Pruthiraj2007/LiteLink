@@ -47,19 +47,45 @@ banner() {
   echo ""
 }
 
+stop_running() {
+  local comm_name="${BIN_NAME:0:15}"
+  systemctl --user stop litelink.service >/dev/null 2>&1 || true
+  if command -v pkill >/dev/null 2>&1; then
+    pkill -x "${comm_name}" >/dev/null 2>&1 || true
+  fi
+  if command -v pgrep >/dev/null 2>&1; then
+    local waited=0
+    while pgrep -x "${comm_name}" >/dev/null 2>&1 && [[ "${waited}" -lt 20 ]]; do
+      sleep 0.1
+      waited=$((waited + 1))
+    done
+    if pgrep -x "${comm_name}" >/dev/null 2>&1; then
+      pkill -9 -x "${comm_name}" >/dev/null 2>&1 || true
+      sleep 0.2
+    fi
+  else
+    sleep 0.3
+  fi
+}
+
 if [[ "${DO_UNINSTALL}" -eq 1 ]]; then
   banner
   echo "Removing LiteLink..."
-  pkill -x "${BIN_NAME}" >/dev/null 2>&1 || true
-  systemctl --user disable --now litelink.service >/dev/null 2>&1 || true
+  stop_running
+  systemctl --user disable litelink.service >/dev/null 2>&1 || true
   rm -f "${BIN_DIR}/${BIN_NAME}" \
         "${ICON_DIR}/litelink.png" \
         "${APP_DIR}/litelink.desktop" \
         "${AUTOSTART_DIR}/litelink.desktop" \
         "${SYSTEMD_DIR}/litelink.service" \
         "${INSTALLER_DIR}/install.sh"
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  systemctl --user reset-failed litelink.service >/dev/null 2>&1 || true
   rmdir "${INSTALLER_DIR}" >/dev/null 2>&1 || true
   command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${APP_DIR}" || true
+  if command -v pgrep >/dev/null 2>&1 && pgrep -x "${BIN_NAME:0:15}" >/dev/null 2>&1; then
+    echo "Warning: ${BIN_NAME} appears to still be running; stop it manually (pkill -9 -x ${BIN_NAME:0:15})." >&2
+  fi
   echo "LiteLink has been uninstalled."
   exit 0
 fi
@@ -106,9 +132,10 @@ if command -v ldd >/dev/null 2>&1; then
     echo "${MISSING_LIBS}" | sed 's/^/  - /'
     echo ""
     echo "Install them for your distro, then re-run this installer:"
-    echo "  Arch / Omarchy:  sudo pacman -S gtk3 libayatana-appindicator libxkbcommon libxcb"
-    echo "  Debian / Ubuntu: sudo apt install libgtk-3-0 libayatana-appindicator3-1 libxkbcommon0 libxcb-render0 libxcb-shape0 libxcb-xfixes0"
-    echo "  Fedora:          sudo dnf install gtk3 libayatana-appindicator-gtk3 libxkbcommon libxcb"
+    echo "  Arch / Omarchy:  sudo pacman -S gtk3 libayatana-appindicator libxkbcommon libxcb wayland"
+    echo "  Debian / Ubuntu: sudo apt install libgtk-3-0 libayatana-appindicator3-1 libxkbcommon0 libxcb-render0 libxcb-shape0 libxcb-xfixes0 libwayland-client0"
+    echo "  Fedora:          sudo dnf install gtk3 libayatana-appindicator-gtk3 libxkbcommon libxcb libwayland-client"
+    echo "  (Note: libwayland-client0 / wayland is required for Wayland clipboard and display support.)"
     echo ""
     if [[ "${FORCE}" -eq 0 ]]; then
       if [[ -t 0 && "${ASSUME_YES}" -eq 0 ]]; then
@@ -124,7 +151,7 @@ if command -v ldd >/dev/null 2>&1; then
 fi
 
 echo "[2/5] Stopping any running LiteLink instance..."
-pkill -x "${BIN_NAME}" >/dev/null 2>&1 || true
+stop_running
 
 echo "[3/5] Installing binary & icon to ${PREFIX}..."
 mkdir -p "${BIN_DIR}" "${ICON_DIR}" "${APP_DIR}" "${INSTALLER_DIR}"
