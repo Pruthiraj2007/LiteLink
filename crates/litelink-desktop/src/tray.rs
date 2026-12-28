@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -11,6 +11,11 @@ use crate::state::AppState;
 pub struct TraySignals {
     pub show_window: Arc<AtomicBool>,
     pub quit_app: Arc<AtomicBool>,
+}
+
+enum TrayAction {
+    ToggleClipboard,
+    OpenSyncFolder,
 }
 
 /// Owns the system tray icon for the lifetime of the app (Windows & Linux).
@@ -50,6 +55,27 @@ impl TrayHandle {
             .build()
             .ok()?;
 
+        // Offload blocking disk I/O (config save) and shell launches (`open::that`)
+        // from the OS tray event callback onto a dedicated background thread.
+        let (action_tx, action_rx) = mpsc::sync_channel::<TrayAction>(16);
+        let worker_state = state;
+        let _ = std::thread::Builder::new()
+            .name("litelink-tray-actions".to_string())
+            .spawn(move || {
+                while let Ok(action) = action_rx.recv() {
+                    match action {
+                        TrayAction::ToggleClipboard => {
+                            let current = worker_state.config().auto_sync_clipboard;
+                            worker_state.set_auto_sync_clipboard(!current);
+                        }
+                        TrayAction::OpenSyncFolder => {
+                            let dir = worker_state.config().download_dir;
+                            let _ = open::that(dir);
+                        }
+                    }
+                }
+            });
+
         let signals = TraySignals::default();
         let sig_menu = signals.clone();
         let sig_click = signals.clone();
@@ -63,11 +89,9 @@ impl TrayHandle {
             if event.id == open_id {
                 sig_menu.show_window.store(true, Ordering::Relaxed);
             } else if event.id == clip_id {
-                let current = state.config().auto_sync_clipboard;
-                state.set_auto_sync_clipboard(!current);
+                let _ = action_tx.try_send(TrayAction::ToggleClipboard);
             } else if event.id == folder_id {
-                let dir = state.config().download_dir;
-                let _ = open::that(dir);
+                let _ = action_tx.try_send(TrayAction::OpenSyncFolder);
             } else if event.id == quit_id {
                 sig_menu.quit_app.store(true, Ordering::Relaxed);
             }

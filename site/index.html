@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="LiteLink — Ultra-lightweight, native phone-to-PC bridge for Windows, Linux, and Android. Zero cloud, zero telemetry, 64 KB file streaming." />
+  <title>LiteLink — Native Phone-to-PC Bridge for Windows, Linux &amp; Android</title>
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("litelink-theme");
+        var theme = saved || (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">
+        <img src="./logo.svg" alt="LiteLink logo" width="34" height="34" />
+        <span>LiteLink</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#downloads">Downloads</a>
+        <a href="#verify">Verify</a>
+        <a href="#features">Features</a>
+        <a class="keep-mobile" href="https://github.com/Pruthiraj2007/LiteLink" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Toggle dark and light theme">
+          <svg id="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-label">Light</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="release-pill" id="release-pill">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>Latest release: <strong id="release-tag">v0.5.0</strong></span>
+          <span id="release-date" aria-live="polite"></span>
+        </div>
+
+        <h1>Your phone &amp; PC, <span class="accent-grad">linked natively</span></h1>
+        <p class="hero-subtitle">
+          A fast, low-RAM alternative to Windows Phone Link and vivo Office Kit for
+          <strong>Windows</strong>, <strong>Linux</strong>, and <strong>Android</strong>.
+          No Electron. No cloud. No accounts. Direct local Wi-Fi streaming with a constant 64&nbsp;KB buffer.
+        </p>
+
+        <div class="hero-actions">
+          <a id="primary-cta" class="btn btn-primary" href="#downloads">
+            Download LiteLink
+          </a>
+          <a class="btn btn-secondary" href="https://github.com/Pruthiraj2007/LiteLink/releases/latest" target="_blank" rel="noopener noreferrer">
+            All Releases on GitHub
+          </a>
+        </div>
+        <p id="os-hint" class="os-hint">Checking your platform for the best installer…</p>
+
+        <div class="hero-metrics" aria-label="Performance benchmarks">
+          <div class="metric-card">
+            <div class="metric-value">0.95 MB</div>
+            <div class="metric-label">Headless Binary</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value">~2 MB</div>
+            <div class="metric-label">Headless Idle RAM</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value">64 KB</div>
+            <div class="metric-label">File Stream Buffer</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value">100% LAN</div>
+            <div class="metric-label">Zero Cloud / Tracking</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Downloads -->
+    <section id="downloads">
+      <div class="container">
+        <div class="section-head">
+          <h2>Download for every device</h2>
+          <p>Install the desktop app on your PC and the companion APK on your Android phone. Links update automatically from GitHub Releases.</p>
+        </div>
+
+        <div class="download-grid">
+          <!-- Windows -->
+          <article class="dl-card" id="card-windows" data-os="windows">
+            <span class="rec-badge" hidden>Recommended</span>
+            <div class="dl-header">
+              <div class="platform-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M3 5.5 10.6 4.4v7.1H3V5.5zm8.7-1.2L21 3v8.5h-9.3V4.3zM3 12.6h7.6v7L3 18.5v-5.9zm8.7 0H21V21l-9.3-1.3v-7.1z"/>
+                </svg>
+              </div>
+              <div>
+                <h3>Windows</h3>
+                <span>Windows 10 / 11 (x64)</span>
+              </div>
+            </div>
+
+            <div class="dl-list">
+              <a class="dl-item primary-item" id="dl-win-setup" href="https://github.com/Pruthiraj2007/LiteLink/releases/latest" target="_blank" rel="noopener noreferrer">
+                <span class="dl-item-meta">
+                  <span class="dl-item-title">Setup Wizard (.exe)</span>
+                  <span class="dl-item-sub" id="meta-win-setup">Inno Setup 6 • Recommended</span>
+                </span>
+                <span class="dl-arrow" aria-hidden="true">↓</span>
+              </a>
+              <a class="dl-item" id="dl-win-zip" href="https://github.com/Pruthiraj2007/LiteLink/releases/latest" target="_blank" rel="noopener noreferrer">
+                <span class="dl-item-meta">
+                  <span class="dl-item-title">Portable Archive (.zip)</span>
+                  <span class="dl-item-sub" id="meta-win-zip">No install required • Includes install.ps1</span>
+                </span>
+                <span class="dl-arrow" aria-hidden="true">↓</span>
+              </a>
+            </div>
+
+            <p class="dl-note">
+              <strong>Tip:</strong> Set your Wi-Fi profile from <em>Public</em> to <em>Private</em> for instant UDP auto-discovery.
+            </p>
+          </article>
+
+          <!-- Linux -->
+          <article class="dl-card" id="card-linux" data-os="linux">
+            <span class="rec-badge" hidden>Recommended</span>
+            <div class="dl-header">
+              <div class="platform-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="4" width="18" height="14" rx="2"></rect>
+                  <path d="M8 21h8M12 18v3M7 9l3 2.5L7 14M12 14h4"></path>
+                </svg>
+              </div>
+              <div>
+                <h3>Linux</h3>
+                <span>x86_64 • X11 &amp; Wayland</span>
+              </div>
+            </div>
+
+            <div class="dl-list">
+              <a class="dl-item primary-item" id="dl-linux-run" href="https://github.com/Pruthiraj2007/LiteLink/releases/latest" target="_blank" rel="noopener noreferrer">
+                <span class="dl-item-meta">
+                  <span class="dl-item-title">Universal Installer (.run)</span>
+                  <span class="dl-item-sub" id="meta-linux-run">Interactive setup • Any distro</span>
+                </span>
+                <span class="dl-arrow" aria-hidden="true">↓</span>
+              </a>
+              <a class="dl-item" id="dl-linux-deb" href="https://github.com/Pruthiraj2007/LiteLink/releases/latest" target="_blank" rel="noopener noreferrer">
+                <span class="dl-item-meta">
+                  <span class="dl-item-title">Debian / Ubuntu (.deb)</span>
+                  <span class="dl-item-sub" id="meta-linux-deb">Ubuntu, Debian, Pop!_OS, Mint</span>
+                </span>
+                <span class="dl-arrow" aria-hidden="true">↓</span>
+              </a>
+              <a class="dl-item" id="dl-linux-tar" href="https://github.com/Pruthiraj2007/LiteLink/releases/latest" target="_blank" rel="noopener noreferrer">
+                <span class="dl-item-meta">
+                  <span class="dl-item-title">Portable Tarball (.tar.gz)</span>
+                  <span class="dl-item-sub" id="meta-linux-tar">Fedora, Arch, custom setups</span>
+                </span>
+                <span class="dl-arrow" aria-hidden="true">↓</span>
+              </a>
+            </div>
+
+            <p class="dl-note">
+              <strong>Arch / Omarchy &amp; Wayland:</strong> Use <code>Setup.run</code> or <code>.tar.gz</code> (not <code>.deb</code>). Run <code>chmod +x *-Setup.run &amp;&amp; ./*-Setup.run</code>. Install <code>playerctl</code> &amp; <code>libnotify</code> for media and toast support.
+            </p>
+          </article>
+
+          <!-- Android -->
+          <article class="dl-card" id="card-android" data-os="android">
+            <span class="rec-badge" hidden>Recommended</span>
+            <div class="dl-header">
+              <div class="platform-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="6" y="2.5" width="12" height="19" rx="2.5"></rect>
+                  <path d="M10.5 18h3"></path>
+                </svg>
+              </div>
+              <div>
+                <h3>Android</h3>
+                <span>Android 8.0+ (Jetpack Compose)</span>
+              </div>
+            </div>
+
+            <div class="dl-list">
+              <a class="dl-item primary-item" id="dl-android-arm64" href="https://github.com/Pruthiraj2007/LiteLink/releases/latest" target="_blank" rel="noopener noreferrer">
+                <span class="dl-item-meta">
+                  <span class="dl-item-title">arm64-v8a APK</span>
+                  <span class="dl-item-sub" id="meta-android-arm64">Smaller download • Most modern phones</span>
+                </span>
+                <span class="dl-arrow" aria-hidden="true">↓</span>
+              </a>
+              <a class="dl-item" id="dl-android-universal" href="https://github.com/Pruthiraj2007/LiteLink/releases/latest" target="_blank" rel="noopener noreferrer">
+                <span class="dl-item-meta">
+                  <span class="dl-item-title">Universal APK</span>
+                  <span class="dl-item-sub" id="meta-android-universal">All ABIs (arm64, armeabi-v7a, x86_64)</span>
+                </span>
+                <span class="dl-arrow" aria-hidden="true">↓</span>
+              </a>
+            </div>
+
+            <p class="dl-note">
+              Not on Google Play yet — sideload directly from GitHub Releases. See the <a href="#play-protect">Play Protect install guide</a> below.
+            </p>
+          </article>
+        </div>
+
+        <div class="release-status-bar">
+          <span id="release-status-text">Loading latest release metadata from GitHub…</span>
+          <a id="sha-link" href="https://github.com/Pruthiraj2007/LiteLink/releases/latest" target="_blank" rel="noopener noreferrer">Download SHA256SUMS.txt ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Verify & Play Protect -->
+    <section id="verify">
+      <div class="container">
+        <div class="panel">
+          <div class="panel-head">
+            <h3>
+              Verify your download
+              <span class="badge-soft">SHA-256</span>
+            </h3>
+            <div class="tab-row" role="tablist" aria-label="Verification shell">
+              <button class="tab-btn active" type="button" data-shell="unix" role="tab" aria-selected="true">Linux / macOS</button>
+              <button class="tab-btn" type="button" data-shell="ps" role="tab" aria-selected="false">Windows PowerShell</button>
+            </div>
+          </div>
+          <p style="margin: 0 0 0.85rem; color: var(--text-muted); font-size: 0.92rem;">
+            Confirm your installer matches the official checksum generated by GitHub Actions before installing:
+          </p>
+          <div class="code-box">
+            <button class="copy-btn" type="button" data-copy-target="verify-snippet">Copy</button>
+            <pre id="verify-snippet">sha256sum -c SHA256SUMS.txt --ignore-missing</pre>
+          </div>
+        </div>
+
+        <div id="play-protect" style="margin-top: 1.15rem;">
+          <details class="guide-accordion">
+            <summary>
+              <span class="summary-left">
+                Google Play Protect install guide (Android APK)
+                <span class="badge-soft badge-warn">Sideloading</span>
+              </span>
+              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6"></path>
+              </svg>
+            </summary>
+            <div class="guide-body">
+              <p>
+                Because LiteLink is open-source and distributed directly from GitHub Releases (not through the Google Play Store),
+                Android may display a <strong>Google Play Protect</strong> warning like <em>"Unsafe app blocked"</em> or <em>"File might be harmful"</em>.
+                That prompt appears for many newly signed sideloaded APKs that aren't widely indexed by Play Protect yet — you can always verify the APK's SHA-256 hash against <code>SHA256SUMS.txt</code>.
+              </p>
+              <ol class="guide-steps">
+                <li>Download <strong>LiteLink-Android-arm64-v8a.apk</strong> <span>(or Universal APK on older 32-bit devices).</span></li>
+                <li>Open the downloaded APK and allow <strong>Install unknown apps</strong> for your browser when prompted.</li>
+                <li>If Play Protect shows a warning dialog, tap <strong>More details → Install anyway</strong>.</li>
+                <li><strong>Android 13+ Notification Access:</strong> <span>If the Notification Access toggle is greyed out, open <em>Settings → Apps → LiteLink → ⋮ menu → Allow restricted settings</em>, then enable LiteLink under Notification Access.</span></li>
+              </ol>
+              <p style="margin-bottom: 0.5rem;">Or install directly over USB / wireless ADB:</p>
+              <div class="code-box">
+                <button class="copy-btn" type="button" data-copy-target="adb-snippet">Copy</button>
+                <pre id="adb-snippet">adb install LiteLink-Android-arm64-v8a.apk</pre>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section id="features">
+      <div class="container">
+        <div class="section-head">
+          <h2>Everything you need, nothing you don't</h2>
+          <p>Designed to stay invisible in your system tray while keeping your phone and PC seamlessly connected.</p>
+        </div>
+
+        <div class="features-grid">
+          <article class="feature-card">
+            <h3>3-Way Instant Pairing</h3>
+            <p>Scan the crisp QR code, enter a rotating 6-digit PIN, or auto-discover over UDP broadcast and active Wi-Fi subnet probing.</p>
+          </article>
+          <article class="feature-card">
+            <h3>64 KB Streaming Files</h3>
+            <p>Drag &amp; drop, Outbox auto-sync, or Android Share Sheet. Stream multi-gigabyte videos directly disk-to-disk with live progress bars.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Live Notifications</h3>
+            <p>Mirror Android notifications to native Windows Toasts or Linux <code>notify-send</code> with two-way dismissal and per-app mute.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Two-Way Clipboard</h3>
+            <p>Sync copied text instantly between devices with SHA-256 echo-loop suppression and a bounded 512&nbsp;KB memory cap.</p>
+          </article>
+          <article class="feature-card">
+            <h3>PC Media Remote</h3>
+            <p>Control Spotify, YouTube, Chrome, VLC, and system volume from your phone — Prev, Play/Pause, Next, Vol−, Mute, Vol+.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Ring Phone &amp; Ring PC</h3>
+            <p>Misplaced either device? Trigger an audible alert chime and toast notification over your local network in one tap.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Benchmarks -->
+    <section id="benchmarks">
+      <div class="container">
+        <div class="section-head">
+          <h2>Built in Rust — not another Chromium wrapper</h2>
+          <p>Compare footprint side-by-side against bundled phone-to-PC suites.</p>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>App</th>
+                <th>Binary Size</th>
+                <th>Idle Private RAM</th>
+                <th>File Streaming</th>
+                <th>Cloud / Account</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="highlight">
+                <td>LiteLink (Headless)</td>
+                <td>0.95 MB</td>
+                <td>~2 MB</td>
+                <td>64 KB buffer</td>
+                <td>None (Local LAN)</td>
+              </tr>
+              <tr class="highlight">
+                <td>LiteLink (Desktop GUI)</td>
+                <td>3.99 MB</td>
+                <td>~43 MB</td>
+                <td>64 KB buffer</td>
+                <td>None (Local LAN)</td>
+              </tr>
+              <tr>
+                <td>vivo Office Kit</td>
+                <td>~180–300 MB</td>
+                <td>~300–600+ MB</td>
+                <td>Buffered</td>
+                <td>vivo Account</td>
+              </tr>
+              <tr>
+                <td>Windows Phone Link</td>
+                <td>~150+ MB</td>
+                <td>~350–800+ MB</td>
+                <td>Buffered</td>
+                <td>Microsoft Account</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>MIT Licensed • Built by <a href="https://github.com/Pruthiraj2007" target="_blank" rel="noopener noreferrer">Pruthiraj Lenka</a></span>
+      <div class="footer-links">
+        <a href="https://github.com/Pruthiraj2007/LiteLink" target="_blank" rel="noopener noreferrer">Source Code</a>
+        <a href="https://github.com/Pruthiraj2007/LiteLink/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/Pruthiraj2007/LiteLink/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a>
+        <a href="https://github.com/Pruthiraj2007/LiteLink/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Changelog</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

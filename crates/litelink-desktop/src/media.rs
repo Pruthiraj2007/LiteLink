@@ -14,13 +14,17 @@ mod win_media {
     const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
     const KEYEVENTF_KEYUP: u32 = 0x0002;
 
-    pub fn press_vk(vk: u8) {
+    pub fn press_vk(vk: u8) -> bool {
+        if vk == 0 {
+            return false;
+        }
         unsafe {
             let scan = MapVirtualKeyW(vk as u32, 0) as u8;
             keybd_event(vk, scan, KEYEVENTF_EXTENDEDKEY, 0);
             std::thread::sleep(std::time::Duration::from_millis(25));
             keybd_event(vk, scan, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
         }
+        true
     }
 
     pub fn play_ring_chime() {
@@ -38,8 +42,17 @@ mod win_media {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn run_cmd(program: &str, args: &[&str]) -> bool {
+    match std::process::Command::new(program).args(args).status() {
+        Ok(status) => status.success(),
+        Err(_) => false,
+    }
+}
+
 /// Dispatch a global media / volume command (Spotify, Chrome, VLC, system volume).
-pub fn handle_pc_media_command(action: &str) {
+/// Returns `true` when the underlying OS command succeeded.
+pub fn handle_pc_media_command(action: &str) -> bool {
     #[cfg(target_os = "windows")]
     {
         let vk = match action {
@@ -49,44 +62,45 @@ pub fn handle_pc_media_command(action: &str) {
             "vol_up" => 0xAF,     // VK_VOLUME_UP
             "vol_down" => 0xAE,   // VK_VOLUME_DOWN
             "mute" => 0xAD,       // VK_VOLUME_MUTE
-            _ => return,
+            other => {
+                eprintln!("[litelink] Unknown PC media action: {other}");
+                return false;
+            }
         };
-        win_media::press_vk(vk);
+        win_media::press_vk(vk)
     }
     #[cfg(target_os = "linux")]
     {
-        use std::process::Command;
-        match action {
-            "play_pause" => {
-                let _ = Command::new("playerctl").arg("play-pause").status();
-            }
-            "next" => {
-                let _ = Command::new("playerctl").arg("next").status();
-            }
-            "prev" => {
-                let _ = Command::new("playerctl").arg("previous").status();
-            }
+        let ok = match action {
+            "play_pause" => run_cmd("playerctl", &["play-pause"]),
+            "next" => run_cmd("playerctl", &["next"]),
+            "prev" => run_cmd("playerctl", &["previous"]),
             "vol_up" => {
-                if Command::new("pactl").args(["set-sink-volume", "@DEFAULT_SINK@", "+5%"]).status().is_err() {
-                    let _ = Command::new("amixer").args(["set", "Master", "5%+"]).status();
-                }
+                run_cmd("pactl", &["set-sink-volume", "@DEFAULT_SINK@", "+5%"])
+                    || run_cmd("amixer", &["set", "Master", "5%+"])
             }
             "vol_down" => {
-                if Command::new("pactl").args(["set-sink-volume", "@DEFAULT_SINK@", "-5%"]).status().is_err() {
-                    let _ = Command::new("amixer").args(["set", "Master", "5%-"]).status();
-                }
+                run_cmd("pactl", &["set-sink-volume", "@DEFAULT_SINK@", "-5%"])
+                    || run_cmd("amixer", &["set", "Master", "5%-"])
             }
             "mute" => {
-                if Command::new("pactl").args(["set-sink-mute", "@DEFAULT_SINK@", "toggle"]).status().is_err() {
-                    let _ = Command::new("amixer").args(["set", "Master", "toggle"]).status();
-                }
+                run_cmd("pactl", &["set-sink-mute", "@DEFAULT_SINK@", "toggle"])
+                    || run_cmd("amixer", &["set", "Master", "toggle"])
             }
-            _ => {}
+            other => {
+                eprintln!("[litelink] Unknown PC media action: {other}");
+                return false;
+            }
+        };
+        if !ok {
+            eprintln!("[litelink] Media action '{action}' failed (check playerctl/pactl/amixer)");
         }
+        ok
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = action;
+        false
     }
 }
 
@@ -100,15 +114,14 @@ pub fn trigger_pc_ring() {
             .name("litelink-ring".to_string())
             .spawn(|| {
                 for _ in 0..4 {
-                    let ok = std::process::Command::new("canberra-gtk-play")
-                        .args(["-i", "bell"])
-                        .status()
-                        .map(|s| s.success())
-                        .unwrap_or(false);
+                    let ok = run_cmd("canberra-gtk-play", &["-i", "bell"])
+                        || run_cmd(
+                            "paplay",
+                            &["/usr/share/sounds/freedesktop/stereo/complete.oga"],
+                        );
                     if !ok {
-                        let _ = std::process::Command::new("paplay")
-                            .arg("/usr/share/sounds/freedesktop/stereo/complete.oga")
-                            .status();
+                        eprintln!("[litelink] Ring audio playback failed");
+                        break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(650));
                 }

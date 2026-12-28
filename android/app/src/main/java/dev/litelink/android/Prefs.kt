@@ -19,7 +19,9 @@ object Prefs {
 
     fun deviceId(ctx: Context): String {
         val p = prefs(ctx)
-        return p.getString("device_id", null) ?: ("and-" + UUID.randomUUID().toString().take(12)).also {
+        val existing = p.getString("device_id", null)
+        if (!existing.isNullOrBlank()) return existing
+        return ("and-" + UUID.randomUUID().toString().take(12)).also {
             p.edit().putString("device_id", it).apply()
         }
     }
@@ -46,10 +48,12 @@ object Prefs {
 
     fun loadPairedPc(ctx: Context): PairedPc? {
         val p = prefs(ctx)
-        val token = p.getString("pc_token", null) ?: return null
-        val ip = p.getString("pc_ip", null) ?: return null
+        val token = p.getString("pc_token", null)?.trim()
+        val ip = p.getString("pc_ip", null)?.trim()
+        if (token.isNullOrBlank() || ip.isNullOrBlank()) return null
+        val deviceId = p.getString("pc_id", "")?.trim().orEmpty()
         return PairedPc(
-            deviceId = p.getString("pc_id", "") ?: "",
+            deviceId = deviceId,
             name = p.getString("pc_name", "Windows PC") ?: "Windows PC",
             ip = ip,
             port = p.getInt("pc_port", 47890),

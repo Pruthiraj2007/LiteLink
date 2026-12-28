@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.widget.Toast
@@ -14,10 +15,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -28,26 +31,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
-import okio.BufferedSink
-import okio.source
 import org.json.JSONObject
-import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 private enum class AppTab(val label: String, val icon: ImageVector) {
@@ -58,6 +62,14 @@ private enum class AppTab(val label: String, val icon: ImageVector) {
 }
 
 class MainActivity : ComponentActivity() {
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Android 10+ only allows reading clipboard while the app window has focus.
+        if (hasFocus && Prefs.loadPairedPc(this) != null) {
+            LiteLinkService.activeInstance?.pushClipboardNow(auto = true)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         LiteLinkService.start(this)
@@ -65,9 +77,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             var darkTheme by remember { mutableStateOf(Prefs.isDarkTheme(this)) }
             var currentTab by remember { mutableStateOf(if (Prefs.loadPairedPc(this) != null) AppTab.Home else AppTab.Connect) }
-            var paired by remember { mutableStateOf(Prefs.loadPairedPc(this)) }
-            var pendingCode by remember { mutableStateOf<String?>(null) }
-            var pairMessage by remember { mutableStateOf("") }
+            val servicePaired by LiteLinkService.pairedPc.collectAsState()
+            var localPaired by remember { mutableStateOf(Prefs.loadPairedPc(this)) }
+            val paired = servicePaired ?: localPaired
             var manualIp by remember { mutableStateOf("") }
             var manualPort by remember { mutableStateOf("47890") }
             var statusBanner by remember { mutableStateOf<String?>(null) }
@@ -85,13 +97,47 @@ class MainActivity : ComponentActivity() {
             val pcBattery by LiteLinkService.pcBattery.collectAsState()
             val clipboardHistory by LiteLinkService.clipboardHistory.collectAsState()
             val mirroredNotifs by LiteLinkService.mirroredNotifs.collectAsState()
+            val pendingCode by LiteLinkService.pendingPairCode.collectAsState()
+            val pairMessage by LiteLinkService.pairMessage.collectAsState()
+            val isPairing by LiteLinkService.isPairing.collectAsState()
             var updateState by remember { mutableStateOf<AndroidUpdateState>(AndroidUpdateState.Idle) }
+
+            // Refresh notification access & battery optimization state on ON_RESUME
+            var notifGranted by remember { mutableStateOf(LiteLinkService.hasNotificationAccess(this)) }
+            var batteryUnrestricted by remember { mutableStateOf(isBatteryOptimizationIgnored()) }
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val obs = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        notifGranted = LiteLinkService.hasNotificationAccess(this@MainActivity)
+                        batteryUnrestricted = isBatteryOptimizationIgnored()
+                        localPaired = Prefs.loadPairedPc(this@MainActivity)
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(obs)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+            }
+
+            // Update status bar & navigation bar icon colors for Light/Dark theme
+            val view = LocalView.current
+            SideEffect {
+                val controller = WindowInsetsControllerCompat(window, view)
+                controller.isAppearanceLightStatusBars = !darkTheme
+                controller.isAppearanceLightNavigationBars = !darkTheme
+            }
 
             val http = remember {
                 OkHttpClient.Builder()
                     .connectTimeout(6, TimeUnit.SECONDS)
                     .readTimeout(10, TimeUnit.SECONDS)
                     .build()
+            }
+
+            val safeStartActivity: (Intent, String) -> Unit = { intent, fallbackMsg ->
+                runCatching { startActivity(intent) }.onFailure {
+                    statusBanner = fallbackMsg
+                    Toast.makeText(this@MainActivity, fallbackMsg, Toast.LENGTH_SHORT).show()
+                }
             }
 
             // Runtime permission launcher for notifications & Bluetooth
@@ -109,11 +155,10 @@ class MainActivity : ComponentActivity() {
                     val outcome = pairFromQrUri(http, raw)
                     outcome.onSuccess { newPc ->
                         Prefs.savePairedPc(this@MainActivity, newPc)
-                        paired = newPc
-                        pendingCode = null
+                        localPaired = newPc
                         statusBanner = null
                         LiteLinkService.start(this@MainActivity)
-                        LiteLinkService.activeInstance?.reconnectNow()
+                        LiteLinkService.notifyPairedPcUpdated(newPc)
                         currentTab = AppTab.Home
                         Toast.makeText(this@MainActivity, "Connected to ${newPc.name}!", Toast.LENGTH_SHORT).show()
                     }.onFailure { err ->
@@ -133,7 +178,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Native file picker to send files to PC
+            // Native file picker to send files to PC (reuses LiteLinkService.uploadFileToPc)
             val filePicker = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenDocument()
             ) { uri ->
@@ -142,9 +187,12 @@ class MainActivity : ComponentActivity() {
                     scope.launch {
                         val name = resolveFileName(uri) ?: "file"
                         statusBanner = "Sending $name…"
-                        val ok = uploadFile(http, pc, uri, name)
-                        statusBanner = if (ok) "Sent $name to ${pc.name}!" else "Failed to send $name"
-                        if (ok) LiteLinkService.logEvent("Sent file: $name")
+                        val res = LiteLinkService.uploadFileToPc(this@MainActivity, pc, uri, name)
+                        statusBanner = if (res.isSuccess) {
+                            "Sent $name to ${pc.name}!"
+                        } else {
+                            "Failed to send $name"
+                        }
                     }
                 }
             }
@@ -160,9 +208,6 @@ class MainActivity : ComponentActivity() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
                         needed.add(Manifest.permission.BLUETOOTH_CONNECT)
-                    }
-                    if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
-                        needed.add(Manifest.permission.BLUETOOTH_SCAN)
                     }
                 }
                 if (needed.isNotEmpty()) permsLauncher.launch(needed.toTypedArray())
@@ -272,11 +317,14 @@ class MainActivity : ComponentActivity() {
                                 activeTransfer = activeTransfer,
                                 phoneBattery = phoneBattery,
                                 pcBattery = pcBattery,
-                                notifGranted = LiteLinkService.hasNotificationAccess(this@MainActivity),
+                                notifGranted = notifGranted,
                                 successColor = successColor,
                                 successBg = successBg,
                                 onGoConnect = { currentTab = AppTab.Connect },
-                                onReconnect = { LiteLinkService.activeInstance?.reconnectNow() },
+                                onReconnect = {
+                                    LiteLinkService.start(this@MainActivity)
+                                    LiteLinkService.activeInstance?.reconnectNow()
+                                },
                                 onRingPc = {
                                     LiteLinkService.activeInstance?.ringPc()
                                     statusBanner = "Ringing ${paired?.name ?: "PC"}…"
@@ -285,24 +333,33 @@ class MainActivity : ComponentActivity() {
                                     LiteLinkService.activeInstance?.sendPcMediaCommand(action)
                                 },
                                 onPushClipboard = {
-                                    val ok = LiteLinkService.activeInstance?.pushClipboardNow() == true
-                                    statusBanner = if (ok) "Clipboard pushed to PC!" else "Copy text first (or connect to PC)"
+                                    LiteLinkService.start(this@MainActivity)
+                                    val ok = LiteLinkService.activeInstance?.pushClipboardNow(auto = false) == true
+                                    statusBanner = if (ok) "Clipboard sent to PC!" else "Copy text first (or connect to PC)"
                                 },
                                 onSendFile = { filePicker.launch(arrayOf("*/*")) },
                                 onOpenNotifSettings = {
-                                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                    safeStartActivity(
+                                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
+                                        "Could not open Notification Access settings"
+                                    )
                                 }
                             )
 
                             AppTab.Connect -> ConnectTab(
+                                paired = paired,
+                                connected = connected,
                                 isScanning = isScanning,
                                 scanStatus = scanStatus,
                                 discovered = discovered,
                                 btDevices = btDevices,
                                 pendingCode = pendingCode,
                                 pairMessage = pairMessage,
+                                isPairing = isPairing,
                                 manualIp = manualIp,
                                 manualPort = manualPort,
+                                successColor = successColor,
+                                successBg = successBg,
                                 onManualIpChange = { manualIp = it },
                                 onManualPortChange = { manualPort = it },
                                 onScanQr = {
@@ -317,33 +374,35 @@ class MainActivity : ComponentActivity() {
                                         DiscoveryClient.activeSubnetScan(this@MainActivity, manualPort.toIntOrNull() ?: 47890)
                                     }
                                 },
+                                onCancelPair = {
+                                    LiteLinkService.activeInstance?.cancelPairing()
+                                },
                                 onPairPc = { pc ->
-                                    scope.launch {
-                                        requestPair(
-                                            http = http,
+                                    LiteLinkService.start(this@MainActivity)
+                                    val svc = LiteLinkService.activeInstance
+                                    if (svc == null) {
+                                        statusBanner = "Starting sync service — tap Pair again in a moment."
+                                    } else {
+                                        svc.startPairing(
                                             pc = pc,
-                                            onCode = { code ->
-                                                pendingCode = code
-                                                pairMessage = "Approve this code on ${pc.name}"
-                                            },
                                             onApproved = { newPaired ->
-                                                Prefs.savePairedPc(this@MainActivity, newPaired)
-                                                paired = newPaired
-                                                pendingCode = null
-                                                LiteLinkService.start(this@MainActivity)
-                                                LiteLinkService.activeInstance?.reconnectNow()
+                                                localPaired = newPaired
                                                 currentTab = AppTab.Home
+                                                Toast.makeText(this@MainActivity, "Connected to ${newPaired.name}!", Toast.LENGTH_SHORT).show()
                                             },
                                             onError = { msg -> statusBanner = msg }
                                         )
                                     }
+                                },
+                                onBluetoothDeviceTap = { dev ->
+                                    statusBanner = "${dev.name} is paired via Bluetooth. LiteLink sync runs over Wi-Fi — tap Scan PC QR Code or Search Devices."
                                 },
                                 onManualConnect = {
                                     val ip = manualIp.trim()
                                     val port = manualPort.toIntOrNull() ?: 47890
                                     if (ip.isEmpty()) {
                                         statusBanner = "Enter your PC's IP address (shown in LiteLink on Windows)."
-                                    } else {
+                                    } else if (!isPairing) {
                                         scope.launch {
                                             statusBanner = "Checking $ip:$port…"
                                             val found = DiscoveryClient.probePc(ip, port)
@@ -351,23 +410,21 @@ class MainActivity : ComponentActivity() {
                                                 statusBanner = "Could not reach $ip:$port. Check same Wi-Fi and switch PC Wi-Fi to Private."
                                             } else {
                                                 statusBanner = null
-                                                requestPair(
-                                                    http = http,
-                                                    pc = found,
-                                                    onCode = { code ->
-                                                        pendingCode = code
-                                                        pairMessage = "Approve this code on ${found.name}"
-                                                    },
-                                                    onApproved = { newPaired ->
-                                                        Prefs.savePairedPc(this@MainActivity, newPaired)
-                                                        paired = newPaired
-                                                        pendingCode = null
-                                                        LiteLinkService.start(this@MainActivity)
-                                                        LiteLinkService.activeInstance?.reconnectNow()
-                                                        currentTab = AppTab.Home
-                                                    },
-                                                    onError = { msg -> statusBanner = msg }
-                                                )
+                                                LiteLinkService.start(this@MainActivity)
+                                                val svc = LiteLinkService.activeInstance
+                                                if (svc == null) {
+                                                    statusBanner = "Starting sync service — tap Connect again in a moment."
+                                                } else {
+                                                    svc.startPairing(
+                                                        pc = found,
+                                                        onApproved = { newPaired ->
+                                                            localPaired = newPaired
+                                                            currentTab = AppTab.Home
+                                                            Toast.makeText(this@MainActivity, "Connected to ${newPaired.name}!", Toast.LENGTH_SHORT).show()
+                                                        },
+                                                        onError = { msg -> statusBanner = msg }
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -379,6 +436,11 @@ class MainActivity : ComponentActivity() {
                                 activeTransfer = activeTransfer,
                                 clipboardHistory = clipboardHistory,
                                 onPickFile = { filePicker.launch(arrayOf("*/*")) },
+                                onPushClipboard = {
+                                    LiteLinkService.start(this@MainActivity)
+                                    val ok = LiteLinkService.activeInstance?.pushClipboardNow(auto = false) == true
+                                    statusBanner = if (ok) "Clipboard sent to PC!" else "Copy text first (or connect to PC)"
+                                },
                                 onGoConnect = { currentTab = AppTab.Connect },
                                 onCopyClip = { text ->
                                     val cm = getSystemService(android.content.ClipboardManager::class.java)
@@ -391,7 +453,8 @@ class MainActivity : ComponentActivity() {
                             AppTab.Settings -> SettingsTab(
                                 darkTheme = darkTheme,
                                 deviceName = Prefs.deviceName(this@MainActivity),
-                                notifGranted = LiteLinkService.hasNotificationAccess(this@MainActivity),
+                                notifGranted = notifGranted,
+                                batteryUnrestricted = batteryUnrestricted,
                                 hasPairedPc = paired != null,
                                 updateState = updateState,
                                 mirroredNotifs = mirroredNotifs,
@@ -400,14 +463,34 @@ class MainActivity : ComponentActivity() {
                                     Prefs.setDarkTheme(this@MainActivity, darkTheme)
                                 },
                                 onOpenNotifSettings = {
-                                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                    safeStartActivity(
+                                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
+                                        "Could not open Notification Access settings"
+                                    )
+                                },
+                                onOpenAppDetails = {
+                                    val intent = Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:$packageName")
+                                    )
+                                    safeStartActivity(intent, "Could not open App Info settings")
+                                },
+                                onRequestBatteryOptimization = {
+                                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                        data = Uri.parse("package:$packageName")
+                                    }
+                                    runCatching { startActivity(intent) }.onFailure {
+                                        safeStartActivity(
+                                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                                            "Open Battery settings manually and set LiteLink to Unrestricted"
+                                        )
+                                    }
                                 },
                                 onRequestPerms = {
                                     val req = mutableListOf<String>()
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) req.add(Manifest.permission.POST_NOTIFICATIONS)
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                                         req.add(Manifest.permission.BLUETOOTH_CONNECT)
-                                        req.add(Manifest.permission.BLUETOOTH_SCAN)
                                     }
                                     if (req.isNotEmpty()) permsLauncher.launch(req.toTypedArray())
                                 },
@@ -418,11 +501,15 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onOpenUrl = { url ->
-                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                    safeStartActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(url)),
+                                        "No browser app found to open link"
+                                    )
                                 },
                                 onUnpair = {
                                     Prefs.clearPairedPc(this@MainActivity)
-                                    paired = null
+                                    LiteLinkService.activeInstance?.disconnect()
+                                    localPaired = null
                                     currentTab = AppTab.Connect
                                 }
                             )
@@ -484,107 +571,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun requestPair(
-        http: OkHttpClient,
-        pc: DiscoveredPc,
-        onCode: (String) -> Unit,
-        onApproved: (PairedPc) -> Unit,
-        onError: (String) -> Unit
-    ) = withContext(Dispatchers.IO) {
-        val payload = JSONObject().apply {
-            put("device_id", Prefs.deviceId(this@MainActivity))
-            put("device_name", Prefs.deviceName(this@MainActivity))
-            put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
-            put("platform", "android")
-        }.toString()
-
-        val req = Request.Builder()
-            .url("http://${pc.ip}:${pc.port}/api/pair/request")
-            .post(payload.toRequestBody("application/json".toMediaType()))
-            .build()
-
-        val initResp = runCatching {
-            http.newCall(req).execute().use { r ->
-                if (!r.isSuccessful) null else JSONObject(r.body?.string().orEmpty())
-            }
-        }.getOrNull() ?: return@withContext withContext(Dispatchers.Main) {
-            onError("Could not reach ${pc.name} at ${pc.ip}:${pc.port}")
-        }
-
-        val reqId = initResp.optString("request_id")
-        val code = initResp.optString("verification_code")
-        withContext(Dispatchers.Main) { onCode(code) }
-
-        repeat(90) {
-            delay(1000)
-            val pollReq = Request.Builder()
-                .url("http://${pc.ip}:${pc.port}/api/pair/status/$reqId")
-                .build()
-            val statusJson = runCatching {
-                http.newCall(pollReq).execute().use { r -> JSONObject(r.body?.string().orEmpty()) }
-            }.getOrNull() ?: return@repeat
-
-            when (statusJson.optString("status")) {
-                "approved" -> {
-                    val p = PairedPc(
-                        deviceId = statusJson.optString("pc_device_id"),
-                        name = statusJson.optString("pc_name", pc.name),
-                        ip = pc.ip,
-                        port = pc.port,
-                        token = statusJson.optString("token")
-                    )
-                    withContext(Dispatchers.Main) { onApproved(p) }
-                    return@withContext
-                }
-                "rejected" -> {
-                    withContext(Dispatchers.Main) { onError("Pairing rejected on ${pc.name}") }
-                    return@withContext
-                }
-            }
-        }
+    private fun isBatteryOptimizationIgnored(): Boolean {
+        val pm = getSystemService(PowerManager::class.java) ?: return false
+        return pm.isIgnoringBatteryOptimizations(packageName)
     }
 
-    private suspend fun uploadFile(http: OkHttpClient, pc: PairedPc, uri: Uri, name: String): Boolean =
-        withContext(Dispatchers.IO) {
-            val encoded = URLEncoder.encode(name, "UTF-8")
-            val totalSize = contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
-            val body = object : RequestBody() {
-                override fun contentType() = "application/octet-stream".toMediaType()
-                override fun contentLength() = totalSize
-                override fun writeTo(sink: BufferedSink) {
-                    val buf = ByteArray(64 * 1024)
-                    var sent = 0L
-                    var lastReport = 0L
-                    LiteLinkService.setTransfer(TransferProgress(name, "Uploading", 0L, totalSize))
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            sink.write(buf, 0, n)
-                            sent += n
-                            val now = System.currentTimeMillis()
-                            if (now - lastReport > 120 || (totalSize > 0 && sent >= totalSize)) {
-                                LiteLinkService.setTransfer(TransferProgress(name, "Uploading", sent, totalSize))
-                                lastReport = now
-                            }
-                        }
-                    }
-                }
-            }
-            val req = Request.Builder()
-                .url("http://${pc.ip}:${pc.port}/api/upload?name=$encoded")
-                .header("X-LiteLink-Token", pc.token)
-                .put(body)
-                .build()
-            val ok = runCatching { http.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
-            LiteLinkService.setTransfer(null)
-            ok
-        }
-
-    private fun resolveFileName(uri: Uri): String? =
+    private fun resolveFileName(uri: Uri): String? = runCatching {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
         }
+    }.getOrNull()
 }
 
 private fun formatBytes(bytes: Long): String {
@@ -830,10 +826,19 @@ private fun HomeTab(
 
     activeTransfer?.let { TransferProgressCard(it) }
 
-    // Quick Action 2x2 grid
+    // Quick Action prominent Clipboard button + 2x2 grid
+    Button(
+        onClick = onPushClipboard,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().height(48.dp)
+    ) {
+        Icon(Icons.Rounded.ContentPasteGo, contentDescription = null, modifier = Modifier.size(19.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Send Clipboard to PC", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
+    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        ActionTile(Modifier.weight(1f), Icons.Rounded.ContentPasteGo, "Push Clipboard", "Send copied text", onPushClipboard)
         ActionTile(Modifier.weight(1f), Icons.Rounded.UploadFile, "Send File", "Stream to PC", onSendFile)
+        ActionTile(Modifier.weight(1f), Icons.Rounded.RingVolume, "Ring PC", "Find your laptop", onRingPc)
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         ActionTile(
@@ -843,7 +848,13 @@ private fun HomeTab(
             if (notifGranted) "Enabled" else "Tap to enable",
             onOpenNotifSettings
         )
-        ActionTile(Modifier.weight(1f), Icons.Rounded.RingVolume, "Ring PC", "Find your laptop", onRingPc)
+        ActionTile(
+            Modifier.weight(1f),
+            Icons.Rounded.Refresh,
+            "Reconnect",
+            if (connected) "Connected" else "Retry sync",
+            onReconnect
+        )
     }
 
     // PC Media Remote Card
@@ -939,22 +950,65 @@ private fun ActionTile(
 
 @Composable
 private fun ConnectTab(
+    paired: PairedPc?,
+    connected: Boolean,
     isScanning: Boolean,
     scanStatus: String,
     discovered: List<DiscoveredPc>,
     btDevices: List<PairedBluetoothItem>,
     pendingCode: String?,
     pairMessage: String,
+    isPairing: Boolean,
     manualIp: String,
     manualPort: String,
+    successColor: Color,
+    successBg: Color,
     onManualIpChange: (String) -> Unit,
     onManualPortChange: (String) -> Unit,
     onScanQr: () -> Unit,
     onSearchDevices: () -> Unit,
+    onCancelPair: () -> Unit,
     onPairPc: (DiscoveredPc) -> Unit,
+    onBluetoothDeviceTap: (PairedBluetoothItem) -> Unit,
     onManualConnect: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+
+    if (paired != null) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                Modifier.padding(14.dp).fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.Computer, contentDescription = null, tint = cs.primary)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("Paired: ${paired.name}", color = cs.onSurface, fontWeight = FontWeight.SemiBold)
+                        Text("${paired.ip}:${paired.port}", color = cs.onSurfaceVariant, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(if (connected) successBg else cs.surfaceContainerHigh)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        if (connected) "Online" else "Offline",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (connected) successColor else cs.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
 
     // Hero QR Scanner CTA
     Button(
@@ -987,16 +1041,31 @@ private fun ConnectTab(
 
     Text(scanStatus, fontSize = 12.5.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
 
-    if (pendingCode != null) {
+    if (pendingCode != null || isPairing) {
         Card(
             colors = CardDefaults.cardColors(containerColor = cs.secondaryContainer),
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Confirm code on your PC", color = cs.onSecondaryContainer, fontWeight = FontWeight.SemiBold)
-                Text(pendingCode, color = cs.onSecondaryContainer, fontSize = 36.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp)
-                Text(pairMessage, color = cs.onSecondaryContainer, fontSize = 12.5.sp)
+            Column(
+                Modifier.padding(18.dp).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    if (pendingCode != null) "Confirm code on your PC" else "Starting pairing…",
+                    color = cs.onSecondaryContainer,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (pendingCode != null) {
+                    Text(pendingCode, color = cs.onSecondaryContainer, fontSize = 36.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp)
+                }
+                if (pairMessage.isNotBlank()) {
+                    Text(pairMessage, color = cs.onSecondaryContainer, fontSize = 12.5.sp)
+                }
+                OutlinedButton(onClick = onCancelPair, shape = RoundedCornerShape(10.dp)) {
+                    Text("Cancel")
+                }
             }
         }
     }
@@ -1035,8 +1104,12 @@ private fun ConnectTab(
                             Text("${pc.ip}:${pc.port}", color = cs.onSurfaceVariant, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                         }
                     }
-                    Button(onClick = { onPairPc(pc) }, shape = RoundedCornerShape(10.dp)) {
-                        Text("Pair")
+                    Button(
+                        onClick = { onPairPc(pc) },
+                        enabled = !isPairing,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(if (isPairing) "Pairing…" else "Pair")
                     }
                 }
             }
@@ -1044,6 +1117,11 @@ private fun ConnectTab(
     }
 
     Text("Paired Bluetooth Devices", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onBackground)
+    Text(
+        "Shown for reference only — LiteLink syncs over local Wi-Fi.",
+        color = cs.onSurfaceVariant,
+        fontSize = 11.5.sp
+    )
     if (btDevices.isEmpty()) {
         Text("Grant Bluetooth permission or pair your PC in Android Bluetooth settings.", color = cs.onSurfaceVariant, fontSize = 12.5.sp)
     } else {
@@ -1051,7 +1129,7 @@ private fun ConnectTab(
             Card(
                 colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().clickable { onBluetoothDeviceTap(dev) }
             ) {
                 Row(Modifier.padding(14.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Icon(
@@ -1087,14 +1165,20 @@ private fun ConnectTab(
                 )
                 OutlinedTextField(
                     value = manualPort,
-                    onValueChange = onManualPortChange,
+                    onValueChange = { value -> onManualPortChange(value.filter { it.isDigit() }.take(5)) },
                     placeholder = { Text("47890") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f)
                 )
             }
-            Button(onClick = onManualConnect, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                Text("Connect")
+            Button(
+                onClick = onManualConnect,
+                enabled = !isPairing,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (isPairing) "Pairing…" else "Connect")
             }
             Text(
                 "Same Wi-Fi • Set PC network profile to Private in Windows Settings",
@@ -1111,6 +1195,7 @@ private fun FilesTab(
     activeTransfer: TransferProgress?,
     clipboardHistory: List<ClipboardItem>,
     onPickFile: () -> Unit,
+    onPushClipboard: () -> Unit,
     onGoConnect: () -> Unit,
     onCopyClip: (String) -> Unit,
     onClearClip: () -> Unit
@@ -1146,8 +1231,13 @@ private fun FilesTab(
 
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text("Clipboard History", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onBackground)
-        if (clipboardHistory.isNotEmpty()) {
-            TextButton(onClick = onClearClip) { Text("Clear") }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (paired != null) {
+                TextButton(onClick = onPushClipboard) { Text("Send Clipboard") }
+            }
+            if (clipboardHistory.isNotEmpty()) {
+                TextButton(onClick = onClearClip) { Text("Clear") }
+            }
         }
     }
     if (clipboardHistory.isEmpty()) {
@@ -1174,11 +1264,14 @@ private fun SettingsTab(
     darkTheme: Boolean,
     deviceName: String,
     notifGranted: Boolean,
+    batteryUnrestricted: Boolean,
     hasPairedPc: Boolean,
     updateState: AndroidUpdateState,
     mirroredNotifs: List<MirroredNotifItem>,
     onToggleTheme: () -> Unit,
     onOpenNotifSettings: () -> Unit,
+    onOpenAppDetails: () -> Unit,
+    onRequestBatteryOptimization: () -> Unit,
     onRequestPerms: () -> Unit,
     onCheckUpdate: () -> Unit,
     onOpenUrl: (String) -> Unit,
@@ -1199,13 +1292,25 @@ private fun SettingsTab(
                 Switch(checked = darkTheme, onCheckedChange = { onToggleTheme() })
             }
             HorizontalDivider(color = cs.outlineVariant)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Column {
-                    Text("Notification Access", fontWeight = FontWeight.SemiBold, color = cs.onSurface)
-                    Text(if (notifGranted) "Mirroring active" else "Required to mirror alerts to PC", fontSize = 12.sp, color = cs.onSurfaceVariant)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Notification Access", fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+                        Text(if (notifGranted) "Mirroring active" else "Required to mirror alerts to PC", fontSize = 12.sp, color = cs.onSurfaceVariant)
+                    }
+                    FilledTonalButton(onClick = onOpenNotifSettings) {
+                        Text(if (notifGranted) "Manage" else "Enable")
+                    }
                 }
-                FilledTonalButton(onClick = onOpenNotifSettings) {
-                    Text(if (notifGranted) "Manage" else "Enable")
+                if (!notifGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    Text(
+                        "Android 13+ tip: if Notification Access is greyed out (Restricted setting), open App Info → ⋮ menu → Allow restricted settings.",
+                        fontSize = 11.5.sp,
+                        color = cs.onSurfaceVariant
+                    )
+                    TextButton(onClick = onOpenAppDetails, contentPadding = PaddingValues(0.dp)) {
+                        Text("Open App Info", fontSize = 12.sp)
+                    }
                 }
             }
             HorizontalDivider(color = cs.outlineVariant)
@@ -1222,6 +1327,37 @@ private fun SettingsTab(
                     Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = cs.error)
                     Spacer(Modifier.width(8.dp))
                     Text("Unpair PC", color = cs.error)
+                }
+            }
+        }
+    }
+
+    // Battery Optimization Exemption Card (keeps sync alive when screen is off)
+    Card(
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            Modifier.padding(16.dp).fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Background Sync Reliability", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onSurface)
+                Text(
+                    if (batteryUnrestricted) "Battery optimization disabled — stays connected with screen off."
+                    else "Allow unrestricted battery usage so Android doesn't disconnect LiteLink when the screen turns off.",
+                    fontSize = 12.sp,
+                    color = cs.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            if (batteryUnrestricted) {
+                Icon(Icons.Rounded.CheckCircle, contentDescription = "Unrestricted", tint = cs.primary)
+            } else {
+                FilledTonalButton(onClick = onRequestBatteryOptimization, shape = RoundedCornerShape(10.dp)) {
+                    Text("Allow")
                 }
             }
         }
@@ -1263,7 +1399,10 @@ private fun SettingsTab(
                 }
                 is AndroidUpdateState.Error -> {
                     Text(updateState.message, fontSize = 12.sp, color = cs.error)
-                    OutlinedButton(onClick = onCheckUpdate, shape = RoundedCornerShape(10.dp)) { Text("Retry") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onCheckUpdate, shape = RoundedCornerShape(10.dp)) { Text("Retry") }
+                        Button(onClick = { onOpenUrl(GitHubUpdater.RELEASES_URL) }, shape = RoundedCornerShape(10.dp)) { Text("Releases") }
+                    }
                 }
             }
         }

@@ -3,8 +3,10 @@
     LiteLink Interactive Windows Setup Wizard (zero external dependencies).
 .DESCRIPTION
     Installs LiteLink to %LOCALAPPDATA%\Programs\LiteLink, creates Start Menu and
-    optional Desktop shortcuts, optionally enables Windows autostart and adds
-    Private-network firewall rules. Pass -Uninstall to remove cleanly.
+    optional Desktop shortcuts, and optionally enables Windows autostart.
+    When run as Administrator, also creates (or removes on -Uninstall)
+    Private-network Windows Firewall rules for TCP 47890 and UDP 47891.
+    Pass -Uninstall to remove cleanly.
 #>
 param(
     [switch]$Uninstall,
@@ -28,6 +30,8 @@ function Write-Banner {
     Write-Host ""
 }
 
+$IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+
 if ($Uninstall) {
     Write-Banner
     Write-Host "Stopping running LiteLink instances..."
@@ -35,6 +39,10 @@ if ($Uninstall) {
     Remove-Item $StartMenuShortcut -Force -ErrorAction SilentlyContinue
     Remove-Item $DesktopShortcut -Force -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path $RunKey -Name $AppName -ErrorAction SilentlyContinue
+    if ($IsAdmin) {
+        netsh advfirewall firewall delete rule name="LiteLink Sync (TCP 47890)" | Out-Null
+        netsh advfirewall firewall delete rule name="LiteLink Discovery (UDP 47891)" | Out-Null
+    }
     if (Test-Path $InstallDir) { Remove-Item $InstallDir -Recurse -Force }
     Write-Host "LiteLink has been uninstalled." -ForegroundColor Green
     exit 0
@@ -42,7 +50,8 @@ if ($Uninstall) {
 
 Write-Banner
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$RepoRoot = Resolve-Path (Join-Path $ScriptDir "..\..")
+$RepoRootCandidate = Join-Path $ScriptDir "..\.."
+$RepoRoot = if (Test-Path $RepoRootCandidate) { (Resolve-Path $RepoRootCandidate).Path } else { $ScriptDir }
 $SourceExe = Join-Path $RepoRoot "target\release\litelink-desktop.exe"
 if (-not (Test-Path $SourceExe)) {
     $SourceExe = Join-Path $ScriptDir "litelink-desktop.exe"
@@ -75,6 +84,9 @@ Write-Host "[2/4] Copying files to $InstallDir ..." -ForegroundColor Yellow
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 Copy-Item $SourceExe $ExeTarget -Force
 $SourceIcon = Join-Path $RepoRoot "assets\icon.ico"
+if (-not (Test-Path $SourceIcon)) {
+    $SourceIcon = Join-Path $ScriptDir "icon.ico"
+}
 if (Test-Path $SourceIcon) { Copy-Item $SourceIcon $IconTarget -Force }
 $SelfCopy = Join-Path $InstallDir "install.ps1"
 if ($MyInvocation.MyCommand.Path -ne $SelfCopy) {
@@ -104,6 +116,15 @@ if ($AddAutostart) {
 }
 
 Write-Host "[4/4] Finishing setup..." -ForegroundColor Yellow
+if ($IsAdmin) {
+    netsh advfirewall firewall delete rule name="LiteLink Sync (TCP 47890)" | Out-Null
+    netsh advfirewall firewall delete rule name="LiteLink Discovery (UDP 47891)" | Out-Null
+    netsh advfirewall firewall add rule name="LiteLink Sync (TCP 47890)" dir=in action=allow protocol=TCP localport=47890 profile=private | Out-Null
+    netsh advfirewall firewall add rule name="LiteLink Discovery (UDP 47891)" dir=in action=allow protocol=UDP localport=47891 profile=private | Out-Null
+    Write-Host "  Added Windows Firewall rules for Private networks (TCP 47890, UDP 47891)." -ForegroundColor Gray
+} else {
+    Write-Host "  Note: Not running as Administrator; skipping Windows Firewall rules." -ForegroundColor DarkGray
+}
 Write-Host ""
 Write-Host "LiteLink installed successfully!" -ForegroundColor Green
 Write-Host "  Location:  $InstallDir"

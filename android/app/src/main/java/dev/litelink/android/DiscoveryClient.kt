@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
@@ -98,6 +100,7 @@ object DiscoveryClient {
                             ) {
                                 val ip = packet.address.hostAddress ?: return@onSuccess
                                 upsertPc(
+                                    ctx,
                                     DiscoveredPc(
                                         deviceId = json.optString("device_id", ip),
                                         name = json.optString("device_name", "Windows PC"),
@@ -161,7 +164,7 @@ object DiscoveryClient {
         _isScanning.value = true
         refreshBluetooth(ctx)
 
-        val localIp = localIpv4Address()
+        val localIp = localIpv4Address(ctx)
         if (localIp == null) {
             _scanStatus.value = "Not connected to Wi-Fi. Connect to the same Wi-Fi as your PC."
             _isScanning.value = false
@@ -182,7 +185,7 @@ object DiscoveryClient {
                 }
                 for (pc in results) {
                     if (pc != null) {
-                        upsertPc(pc)
+                        upsertPc(ctx, pc)
                         found++
                     }
                 }
@@ -247,10 +250,22 @@ object DiscoveryClient {
         _btDevices.value = list
     }
 
-    private fun upsertPc(pc: DiscoveredPc) {
+    private fun upsertPc(ctx: Context, pc: DiscoveredPc) {
         synchronized(map) {
             map[pc.deviceId] = pc
             _pcs.value = map.values.toList()
+        }
+        // Automatically update saved paired PC IP/port on DHCP change matching deviceId
+        val saved = Prefs.loadPairedPc(ctx)
+        if (saved != null &&
+            saved.deviceId.isNotBlank() &&
+            saved.deviceId == pc.deviceId &&
+            (saved.ip != pc.ip || saved.port != pc.port)
+        ) {
+            val updated = saved.copy(ip = pc.ip, port = pc.port, name = pc.name.ifBlank { saved.name })
+            Prefs.savePairedPc(ctx, updated)
+            LiteLinkService.logEvent("PC IP updated to ${pc.ip}:${pc.port}")
+            LiteLinkService.notifyPairedPcUpdated(updated)
         }
     }
 
@@ -262,7 +277,21 @@ object DiscoveryClient {
         }
     }
 
-    private fun localIpv4Address(): String? = runCatching {
+    private fun localIpv4Address(ctx: Context): String? = runCatching {
+        val cm = ctx.applicationContext.getSystemService(ConnectivityManager::class.java)
+        if (cm != null) {
+            val wifiNetwork = cm.allNetworks.firstOrNull { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            }
+            val wifiIp = wifiNetwork?.let { net ->
+                cm.getLinkProperties(net)?.linkAddresses
+                    ?.mapNotNull { it.address as? Inet4Address }
+                    ?.firstOrNull { !it.isLoopbackAddress }
+                    ?.hostAddress
+            }
+            if (!wifiIp.isNullOrBlank()) return@runCatching wifiIp
+        }
         val interfaces = NetworkInterface.getNetworkInterfaces()
         while (interfaces.hasMoreElements()) {
             val ni = interfaces.nextElement()

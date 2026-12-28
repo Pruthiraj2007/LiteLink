@@ -22,16 +22,32 @@ trap 'rm -rf "${WORK_DIR}"' EXIT
 PKG_ROOT="${WORK_DIR}/deb"
 mkdir -p "${PKG_ROOT}/DEBIAN" \
          "${PKG_ROOT}/usr/bin" \
+         "${PKG_ROOT}/usr/lib/systemd/user" \
          "${PKG_ROOT}/usr/share/applications" \
          "${PKG_ROOT}/usr/share/icons/hicolor/256x256/apps" \
          "${PKG_ROOT}/usr/share/doc/litelink"
 
 install -m 755 "${BIN_SRC}" "${PKG_ROOT}/usr/bin/litelink-desktop"
 install -m 644 "${SCRIPT_DIR}/litelink.desktop" "${PKG_ROOT}/usr/share/applications/litelink.desktop"
+sed 's|^ExecStart=.*|ExecStart=/usr/bin/litelink-desktop --headless|' \
+  "${SCRIPT_DIR}/litelink.service" > "${PKG_ROOT}/usr/lib/systemd/user/litelink.service"
+chmod 644 "${PKG_ROOT}/usr/lib/systemd/user/litelink.service"
 if [[ -f "${REPO_ROOT}/assets/logo-256.png" ]]; then
   install -m 644 "${REPO_ROOT}/assets/logo-256.png" "${PKG_ROOT}/usr/share/icons/hicolor/256x256/apps/litelink.png"
 fi
 install -m 644 "${REPO_ROOT}/LICENSE" "${PKG_ROOT}/usr/share/doc/litelink/LICENSE"
+
+cat > "${PKG_ROOT}/DEBIAN/postinst" <<'POSTINST'
+#!/usr/bin/env bash
+set -e
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+POSTINST
+chmod 755 "${PKG_ROOT}/DEBIAN/postinst"
 
 cat > "${PKG_ROOT}/DEBIAN/control" <<EOF
 Package: litelink

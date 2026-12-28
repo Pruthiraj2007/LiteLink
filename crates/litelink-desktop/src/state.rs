@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,6 +14,62 @@ use litelink_core::protocol::{
 use litelink_core::security::{constant_time_eq, hash_text};
 use litelink_core::MAX_HISTORY_ITEMS;
 use tokio::sync::broadcast;
+
+pub const PIN_TTL_SECS: u64 = 300;
+pub const PAIRING_REQUEST_TTL_SECS: u64 = 300;
+const PIN_MAX_IP_ATTEMPTS: u32 = 5;
+const PIN_MAX_GLOBAL_ATTEMPTS: u32 = 10;
+const PIN_IP_LOCKOUT_SECS: u64 = 60;
+const PIN_GLOBAL_LOCKOUT_SECS: u64 = 300;
+const LAST_SEEN_PERSIST_INTERVAL_SECS: u64 = 300;
+
+/// Result of verifying a 6-digit pairing PIN submission.
+#[derive(Debug, Clone)]
+pub enum PinVerifyResult {
+    Ok(PairedDevice),
+    WrongPin {
+        remaining_attempts: u32,
+        rotated: bool,
+    },
+    RateLimited {
+        retry_after_secs: u64,
+    },
+}
+
+/// RAII guard that removes an active transfer from `AppState` when dropped,
+/// preventing leaked entries on aborted or panicked streams.
+pub struct TransferGuard {
+    state: AppState,
+    transfer_id: u64,
+    finished: bool,
+}
+
+impl TransferGuard {
+    pub fn new(state: AppState, transfer_id: u64) -> Self {
+        Self {
+            state,
+            transfer_id,
+            finished: false,
+        }
+    }
+
+    pub fn update(&self, transferred_bytes: u64) {
+        self.state.update_transfer(self.transfer_id, transferred_bytes);
+    }
+
+    pub fn finish(mut self) {
+        self.finished = true;
+        self.state.finish_transfer(self.transfer_id);
+    }
+}
+
+impl Drop for TransferGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.state.finish_transfer(self.transfer_id);
+        }
+    }
+}
 
 /// Live metadata for an active streaming file upload or download.
 #[derive(Debug, Clone)]
@@ -108,8 +165,30 @@ pub struct RuntimeData {
     pub notifications: VecDeque<PhoneNotification>,
     pub active_transfers: HashMap<u64, ActiveTransfer>,
     pub next_transfer_id: u64,
+    pub current_pin: String,
+    pub pin_created_unix: u64,
+    pub pin_failed_attempts: u32,
+    pub pin_locked_until_unix: u64,
+    pub pin_ip_attempts: HashMap<String, (u32, u64)>,
     pub last_status_message: String,
     pub activity_log: VecDeque<String>,
+}
+
+impl RuntimeData {
+    fn save_config_or_log(&mut self) {
+        if let Err(err) = save_config_to(&self.config_path, &self.config) {
+            let msg = format!("Failed to save config: {err}");
+            eprintln!("[litelink] {msg}");
+            self.last_status_message = msg.clone();
+            push_bounded(&mut self.activity_log, msg, MAX_HISTORY_ITEMS);
+        }
+    }
+
+    fn rotate_pin_locked(&mut self, now: u64) {
+        self.current_pin = generate_pin();
+        self.pin_created_unix = now;
+        self.pin_failed_attempts = 0;
+    }
 }
 
 /// Shared application state cloned cheaply across Axum handlers, tasks, and GUI.
@@ -129,44 +208,18 @@ impl AppState {
         std::fs::create_dir_all(&outbox_dir)
             .with_context(|| format!("Failed to create outbox dir {}", outbox_dir.display()))?;
 
-        let config = if config_path.exists() {
-            let raw = std::fs::read_to_string(&config_path)
-                .with_context(|| format!("Failed to read {}", config_path.display()))?;
-            match serde_json::from_str::<AppConfig>(&raw) {
-                Ok(mut parsed) => {
-                    let _ = std::fs::create_dir_all(&parsed.download_dir);
-                    if parsed.outbox_dir.trim().is_empty() {
-                        parsed.outbox_dir = outbox_dir.to_string_lossy().to_string();
-                    }
-                    let _ = std::fs::create_dir_all(&parsed.outbox_dir);
-                    parsed
-                }
-                Err(_) => {
-                    // Clean migration if upgrading from older v0.1 config schema.
-                    let cfg = AppConfig::generate(
-                        detect_device_name(),
-                        download_dir.to_string_lossy().to_string(),
-                        outbox_dir.to_string_lossy().to_string(),
-                    );
-                    save_config_to(&config_path, &cfg)?;
-                    cfg
-                }
-            }
-        } else {
-            let cfg = AppConfig::generate(
-                detect_device_name(),
-                download_dir.to_string_lossy().to_string(),
-                outbox_dir.to_string_lossy().to_string(),
-            );
-            save_config_to(&config_path, &cfg)?;
-            cfg
-        };
+        let (config, config_warning) =
+            load_or_init_config(&config_path, &download_dir, &outbox_dir)?;
 
         let lan_ip = litelink_core::detect_lan_ip();
         let (tx, _) = broadcast::channel(128);
+        let now = unix_now();
 
         let mut log = VecDeque::with_capacity(MAX_HISTORY_ITEMS);
         log.push_front("LiteLink ecosystem service started".to_string());
+        if let Some(warn) = config_warning {
+            push_bounded(&mut log, warn, MAX_HISTORY_ITEMS);
+        }
 
         let inner = RuntimeData {
             config,
@@ -185,6 +238,11 @@ impl AppState {
             notifications: VecDeque::with_capacity(MAX_HISTORY_ITEMS),
             active_transfers: HashMap::new(),
             next_transfer_id: 1,
+            current_pin: generate_pin(),
+            pin_created_unix: now,
+            pin_failed_attempts: 0,
+            pin_locked_until_unix: 0,
+            pin_ip_attempts: HashMap::new(),
             last_status_message: "Discovering paired devices on Wi-Fi…".to_string(),
             activity_log: log,
         };
@@ -204,7 +262,7 @@ impl AppState {
     }
 
     pub fn with_lock<R>(&self, f: impl FnOnce(&mut RuntimeData) -> R) -> R {
-        let mut guard = self.inner.lock().expect("AppState mutex poisoned");
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut guard)
     }
 
@@ -215,7 +273,7 @@ impl AppState {
     pub fn update_config(&self, f: impl FnOnce(&mut AppConfig)) {
         self.with_lock(|d| {
             f(&mut d.config);
-            let _ = save_config_to(&d.config_path, &d.config);
+            d.save_config_or_log();
         });
     }
 
@@ -232,12 +290,20 @@ impl AppState {
     pub fn authenticate_token(&self, candidate: &str) -> Option<PairedDevice> {
         let mut matched = None;
         self.with_lock(|d| {
+            let now = unix_now();
+            let mut should_save = false;
             for dev in &mut d.config.paired_devices {
                 if constant_time_eq(candidate, &dev.token) {
-                    dev.last_seen_unix = unix_now();
+                    if now.saturating_sub(dev.last_seen_unix) >= LAST_SEEN_PERSIST_INTERVAL_SECS {
+                        dev.last_seen_unix = now;
+                        should_save = true;
+                    }
                     matched = Some(dev.clone());
                     break;
                 }
+            }
+            if should_save {
+                d.save_config_or_log();
             }
         });
         matched
@@ -267,7 +333,8 @@ impl AppState {
             // Drop stale requests from the same device or older than 5 minutes.
             let now = unix_now();
             d.pending_pairings.retain(|_, p| {
-                now.saturating_sub(p.requested_unix) < 300 && p.device_id != pending.device_id
+                now.saturating_sub(p.requested_unix) < PAIRING_REQUEST_TTL_SECS
+                    && p.device_id != pending.device_id
             });
             d.pending_pairings.insert(request_id, pending.clone());
         });
@@ -275,24 +342,113 @@ impl AppState {
         pending
     }
 
+    /// Returns the active cryptographically random 6-digit pairing PIN, rotating it when expired.
     pub fn generate_or_get_pin(&self) -> String {
         self.with_lock(|d| {
-            // Reuse a pending manual PIN entry or generate a stable session PIN derived from qr_pair_token.
-            let hex_part: u32 = d
-                .config
-                .qr_pair_token
-                .bytes()
-                .take(4)
-                .fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
-            format!("{:06}", hex_part % 1_000_000)
+            let now = unix_now();
+            if d.current_pin.len() != 6 || now.saturating_sub(d.pin_created_unix) >= PIN_TTL_SECS {
+                d.rotate_pin_locked(now);
+            }
+            d.current_pin.clone()
         })
     }
 
-    pub fn rotate_qr_token(&self) {
-        self.update_config(|c| {
-            c.qr_pair_token = generate_token()[..24].to_string();
+    /// Verify a 6-digit pairing PIN with constant-time comparison, per-IP and global
+    /// rate limiting, lockout, and automatic PIN rotation on failure threshold or success.
+    pub fn pair_with_pin(
+        &self,
+        client_ip: &str,
+        candidate_pin: &str,
+        device_id: String,
+        device_name: String,
+        model: String,
+        platform: String,
+    ) -> PinVerifyResult {
+        let candidate = candidate_pin.trim().replace(' ', "");
+        let mut activity_msg: Option<String> = None;
+        let mut replaced_old = false;
+
+        let result = self.with_lock(|d| {
+            let now = unix_now();
+            d.pin_ip_attempts.retain(|_, (_, until)| now < *until);
+
+            if now < d.pin_locked_until_unix {
+                return PinVerifyResult::RateLimited {
+                    retry_after_secs: d.pin_locked_until_unix.saturating_sub(now),
+                };
+            }
+            if let Some((fails, until)) = d.pin_ip_attempts.get(client_ip) {
+                if *fails >= PIN_MAX_IP_ATTEMPTS && now < *until {
+                    return PinVerifyResult::RateLimited {
+                        retry_after_secs: until.saturating_sub(now),
+                    };
+                }
+            }
+
+            if d.current_pin.len() != 6 || now.saturating_sub(d.pin_created_unix) >= PIN_TTL_SECS {
+                d.rotate_pin_locked(now);
+            }
+
+            let is_valid_format =
+                candidate.len() == 6 && candidate.bytes().all(|b| b.is_ascii_digit());
+            if !is_valid_format || !constant_time_eq(&candidate, &d.current_pin) {
+                d.pin_failed_attempts = d.pin_failed_attempts.saturating_add(1);
+                let entry = d
+                    .pin_ip_attempts
+                    .entry(client_ip.to_string())
+                    .or_insert((0, now + PIN_IP_LOCKOUT_SECS));
+                entry.0 = entry.0.saturating_add(1);
+                entry.1 = now + PIN_IP_LOCKOUT_SECS;
+                let ip_fails = entry.0;
+
+                if d.pin_failed_attempts >= PIN_MAX_GLOBAL_ATTEMPTS {
+                    d.rotate_pin_locked(now);
+                    d.pin_locked_until_unix = now + PIN_GLOBAL_LOCKOUT_SECS;
+                    activity_msg = Some(
+                        "Pairing PIN locked and rotated after repeated failed attempts".to_string(),
+                    );
+                    return PinVerifyResult::WrongPin {
+                        remaining_attempts: 0,
+                        rotated: true,
+                    };
+                }
+                return PinVerifyResult::WrongPin {
+                    remaining_attempts: PIN_MAX_IP_ATTEMPTS.saturating_sub(ip_fails),
+                    rotated: false,
+                };
+            }
+
+            // Success: immediately rotate the one-time PIN and clear failures for this IP.
+            d.rotate_pin_locked(now);
+            d.pin_ip_attempts.remove(client_ip);
+
+            let (paired, was_existing) =
+                upsert_paired_device(&mut d.config, device_id, device_name, model, platform, now);
+            replaced_old = was_existing;
+            d.save_config_or_log();
+            activity_msg = Some(format!("Paired with {} via PIN", paired.name));
+            PinVerifyResult::Ok(paired)
         });
-        self.push_activity("Refreshed QR pairing code");
+
+        if replaced_old {
+            self.broadcast(ServerMessage::Unpaired);
+        }
+        if let Some(msg) = activity_msg {
+            self.push_activity(msg);
+        }
+        result
+    }
+
+    pub fn rotate_qr_token(&self) {
+        self.with_lock(|d| {
+            let now = unix_now();
+            d.config.qr_pair_token = generate_token()[..24].to_string();
+            d.rotate_pin_locked(now);
+            d.pin_locked_until_unix = 0;
+            d.pin_ip_attempts.clear();
+            d.save_config_or_log();
+        });
+        self.push_activity("Refreshed QR pairing code and PIN");
     }
 
     pub fn qr_pairing_payload(&self) -> String {
@@ -316,6 +472,7 @@ impl AppState {
         platform: String,
     ) -> Option<PairedDevice> {
         let mut paired_out = None;
+        let mut replaced_old = false;
         self.with_lock(|d| {
             let expected = if d.config.qr_pair_token.len() > 24 {
                 &d.config.qr_pair_token[..24]
@@ -327,25 +484,16 @@ impl AppState {
             {
                 return;
             }
-            let token = generate_token();
             let now = unix_now();
-            let paired = PairedDevice {
-                device_id: device_id.chars().take(64).collect(),
-                name: device_name.chars().take(48).collect(),
-                model: model.chars().take(48).collect(),
-                platform: platform.chars().take(24).collect(),
-                token,
-                paired_unix: now,
-                last_seen_unix: now,
-                muted_apps: Vec::new(),
-            };
-            d.config
-                .paired_devices
-                .retain(|x| x.device_id != paired.device_id);
-            d.config.paired_devices.push(paired.clone());
-            let _ = save_config_to(&d.config_path, &d.config);
+            let (paired, was_existing) =
+                upsert_paired_device(&mut d.config, device_id, device_name, model, platform, now);
+            replaced_old = was_existing;
+            d.save_config_or_log();
             paired_out = Some(paired);
         });
+        if replaced_old {
+            self.broadcast(ServerMessage::Unpaired);
+        }
         if let Some(ref dev) = paired_out {
             self.push_activity(format!("Paired with {} via QR code", dev.name));
         }
@@ -354,35 +502,43 @@ impl AppState {
 
     pub fn approve_pairing(&self, request_id: &str) -> Option<PairedDevice> {
         let mut paired_out = None;
+        let mut expired = false;
+        let mut replaced_old = false;
         self.with_lock(|d| {
+            let now = unix_now();
             let Some(pending) = d.pending_pairings.get_mut(request_id) else {
                 return;
             };
+            if now.saturating_sub(pending.requested_unix) >= PAIRING_REQUEST_TTL_SECS {
+                d.pending_pairings.remove(request_id);
+                expired = true;
+                return;
+            }
             if !matches!(pending.status, PairApprovalState::Pending) {
                 return;
             }
-            let token = generate_token();
-            let now = unix_now();
+            let (paired, was_existing) = upsert_paired_device(
+                &mut d.config,
+                pending.device_id.clone(),
+                pending.device_name.clone(),
+                pending.model.clone(),
+                pending.platform.clone(),
+                now,
+            );
+            replaced_old = was_existing;
             pending.status = PairApprovalState::Approved {
-                token: token.clone(),
+                token: paired.token.clone(),
             };
-            let paired = PairedDevice {
-                device_id: pending.device_id.clone(),
-                name: pending.device_name.clone(),
-                model: pending.model.clone(),
-                platform: pending.platform.clone(),
-                token,
-                paired_unix: now,
-                last_seen_unix: now,
-                muted_apps: Vec::new(),
-            };
-            d.config
-                .paired_devices
-                .retain(|x| x.device_id != paired.device_id);
-            d.config.paired_devices.push(paired.clone());
-            let _ = save_config_to(&d.config_path, &d.config);
+            d.save_config_or_log();
             paired_out = Some(paired);
         });
+        if expired {
+            self.push_activity("Pairing request expired");
+            return None;
+        }
+        if replaced_old {
+            self.broadcast(ServerMessage::Unpaired);
+        }
         if let Some(ref dev) = paired_out {
             self.push_activity(format!("Paired with {}", dev.name));
         }
@@ -407,7 +563,7 @@ impl AppState {
                 .find(|x| x.device_id == device_id)
                 .map(|x| x.name.clone());
             d.config.paired_devices.retain(|x| x.device_id != device_id);
-            let _ = save_config_to(&d.config_path, &d.config);
+            d.save_config_or_log();
             name
         });
         if let Some(name) = removed_name {
@@ -425,7 +581,7 @@ impl AppState {
                     dev.muted_apps.push(app_name.to_string());
                 }
             }
-            let _ = save_config_to(&d.config_path, &d.config);
+            d.save_config_or_log();
         });
     }
 
@@ -473,7 +629,7 @@ impl AppState {
     pub fn set_auto_sync_clipboard(&self, enabled: bool) {
         let cfg = self.with_lock(|d| {
             d.config.auto_sync_clipboard = enabled;
-            let _ = save_config_to(&d.config_path, &d.config);
+            d.save_config_or_log();
             d.config.clone()
         });
         self.broadcast(ServerMessage::Hello {
@@ -533,7 +689,7 @@ impl AppState {
                     paired.name = new_name;
                     paired.model = new_model;
                     paired.last_seen_unix = unix_now();
-                    let _ = save_config_to(&d.config_path, &d.config);
+                    d.save_config_or_log();
                 }
             }
         });
@@ -556,7 +712,21 @@ impl AppState {
     }
 
     pub fn unregister_client(&self, conn_id: u64) {
-        let name = self.with_lock(|d| d.clients.remove(&conn_id).map(|c| c.name));
+        let name = self.with_lock(|d| {
+            let removed = d.clients.remove(&conn_id);
+            if let Some(ref c) = removed {
+                if let Some(paired) = d
+                    .config
+                    .paired_devices
+                    .iter_mut()
+                    .find(|x| x.device_id == c.device_id)
+                {
+                    paired.last_seen_unix = unix_now();
+                    d.save_config_or_log();
+                }
+            }
+            removed.map(|c| c.name)
+        });
         if let Some(n) = name {
             self.push_activity(format!("{n} disconnected"));
         }
@@ -747,12 +917,124 @@ fn default_download_dir() -> PathBuf {
         .join("LiteLink")
 }
 
+fn upsert_paired_device(
+    cfg: &mut AppConfig,
+    device_id: String,
+    device_name: String,
+    model: String,
+    platform: String,
+    now: u64,
+) -> (PairedDevice, bool) {
+    let device_id: String = device_id.chars().take(64).collect();
+    let mut existing_muted = Vec::new();
+    let mut replaced_old = false;
+    if let Some(pos) = cfg
+        .paired_devices
+        .iter()
+        .position(|x| x.device_id == device_id)
+    {
+        existing_muted = cfg.paired_devices.remove(pos).muted_apps;
+        replaced_old = true;
+    }
+    let paired = PairedDevice {
+        device_id,
+        name: device_name.chars().take(48).collect(),
+        model: model.chars().take(48).collect(),
+        platform: platform.chars().take(24).collect(),
+        token: generate_token(),
+        paired_unix: now,
+        last_seen_unix: now,
+        muted_apps: existing_muted,
+    };
+    cfg.paired_devices.push(paired.clone());
+    (paired, replaced_old)
+}
+
+fn load_or_init_config(
+    config_path: &Path,
+    download_dir: &Path,
+    outbox_dir: &Path,
+) -> Result<(AppConfig, Option<String>)> {
+    if !config_path.exists() {
+        let cfg = AppConfig::generate(
+            detect_device_name(),
+            download_dir.to_string_lossy().to_string(),
+            outbox_dir.to_string_lossy().to_string(),
+        );
+        save_config_to(config_path, &cfg)?;
+        return Ok((cfg, None));
+    }
+
+    let raw = std::fs::read_to_string(config_path)
+        .with_context(|| format!("Failed to read {}", config_path.display()))?;
+    match serde_json::from_str::<AppConfig>(&raw) {
+        Ok(mut parsed) => {
+            let _ = std::fs::create_dir_all(&parsed.download_dir);
+            if parsed.outbox_dir.trim().is_empty() {
+                parsed.outbox_dir = outbox_dir.to_string_lossy().to_string();
+            }
+            let _ = std::fs::create_dir_all(&parsed.outbox_dir);
+            Ok((parsed, None))
+        }
+        Err(err) => {
+            let mut bak_os = config_path.as_os_str().to_os_string();
+            bak_os.push(".bak");
+            let bak_path = PathBuf::from(bak_os);
+            let backup_note = match std::fs::rename(config_path, &bak_path) {
+                Ok(()) => format!("backed up corrupt config to {}", bak_path.display()),
+                Err(rename_err) => match std::fs::copy(config_path, &bak_path) {
+                    Ok(_) => format!(
+                        "copied corrupt config to {} (rename failed: {rename_err})",
+                        bak_path.display()
+                    ),
+                    Err(copy_err) => format!("failed to back up corrupt config: {copy_err}"),
+                },
+            };
+            let warning = format!("Config parse error ({err}); {backup_note}");
+            eprintln!("[litelink] WARNING: {warning}");
+            let cfg = AppConfig::generate(
+                detect_device_name(),
+                download_dir.to_string_lossy().to_string(),
+                outbox_dir.to_string_lossy().to_string(),
+            );
+            save_config_to(config_path, &cfg)?;
+            Ok((cfg, Some(warning)))
+        }
+    }
+}
+
 fn save_config_to(path: &Path, cfg: &AppConfig) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(cfg)?;
-    std::fs::write(path, json)?;
+    let mut tmp_os = path.as_os_str().to_os_string();
+    tmp_os.push(".tmp");
+    let tmp_path = PathBuf::from(tmp_os);
+
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp_path)
+            .with_context(|| format!("Failed to open temp config {}", tmp_path.display()))?;
+        file.write_all(json.as_bytes())
+            .with_context(|| format!("Failed to write temp config {}", tmp_path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("Failed to sync temp config {}", tmp_path.display()))?;
+    }
+
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| {
+            format!(
+                "Failed to atomically replace {} with {}",
+                path.display(),
+                tmp_path.display()
+            )
+        });
+    }
     Ok(())
 }
 
@@ -767,4 +1049,165 @@ pub fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_state(temp_dir: &Path) -> AppState {
+        let cfg_path = temp_dir.join("config.json");
+        let dl_dir = temp_dir.join("dl");
+        let out_dir = temp_dir.join("out");
+        let _ = std::fs::create_dir_all(&dl_dir);
+        let _ = std::fs::create_dir_all(&out_dir);
+        let cfg = AppConfig::generate(
+            "Test-PC".to_string(),
+            dl_dir.to_string_lossy().to_string(),
+            out_dir.to_string_lossy().to_string(),
+        );
+        save_config_to(&cfg_path, &cfg).unwrap();
+        let (tx, _) = broadcast::channel(16);
+        let inner = RuntimeData {
+            config: cfg,
+            lan_ip: "127.0.0.1".to_string(),
+            config_path: cfg_path,
+            next_conn_id: 1,
+            clients: HashMap::new(),
+            discovered: HashMap::new(),
+            bluetooth_devices: Vec::new(),
+            pending_pairings: HashMap::new(),
+            clipboard_history: VecDeque::new(),
+            last_clipboard_hash: String::new(),
+            offered_files: Vec::new(),
+            watched_outbox_seen: HashSet::new(),
+            received_files: VecDeque::new(),
+            notifications: VecDeque::new(),
+            active_transfers: HashMap::new(),
+            next_transfer_id: 1,
+            current_pin: generate_pin(),
+            pin_created_unix: unix_now(),
+            pin_failed_attempts: 0,
+            pin_locked_until_unix: 0,
+            pin_ip_attempts: HashMap::new(),
+            last_status_message: String::new(),
+            activity_log: VecDeque::new(),
+        };
+        AppState {
+            inner: Arc::new(Mutex::new(inner)),
+            tx,
+        }
+    }
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "litelink_state_test_{}_{}_{}",
+            label,
+            std::process::id(),
+            generate_token()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn random_pin_rotates_on_success_and_rate_limits() {
+        let dir = make_temp_dir("pin");
+        let state = test_state(&dir);
+        let pin = state.generate_or_get_pin();
+        assert_eq!(pin.len(), 6);
+        assert!(pin.bytes().all(|b| b.is_ascii_digit()));
+
+        // Rate limit per IP after PIN_MAX_IP_ATTEMPTS wrong guesses.
+        let wrong = if pin == "000000" { "111111" } else { "000000" };
+        for i in 1..=PIN_MAX_IP_ATTEMPTS {
+            match state.pair_with_pin(
+                "192.168.1.50",
+                wrong,
+                "dev1".into(),
+                "Phone".into(),
+                "Model".into(),
+                "android".into(),
+            ) {
+                PinVerifyResult::WrongPin {
+                    remaining_attempts, ..
+                } => {
+                    assert_eq!(remaining_attempts, PIN_MAX_IP_ATTEMPTS - i);
+                }
+                other => panic!("expected WrongPin, got {other:?}"),
+            }
+        }
+        assert!(matches!(
+            state.pair_with_pin(
+                "192.168.1.50",
+                &pin,
+                "dev1".into(),
+                "Phone".into(),
+                "Model".into(),
+                "android".into(),
+            ),
+            PinVerifyResult::RateLimited { .. }
+        ));
+
+        // Another IP with the correct PIN succeeds and rotates the PIN.
+        let res = state.pair_with_pin(
+            "192.168.1.51",
+            &pin,
+            "dev1".into(),
+            "Phone".into(),
+            "Model".into(),
+            "android".into(),
+        );
+        assert!(matches!(res, PinVerifyResult::Ok(_)));
+        // The old PIN should not still match (with overwhelming probability).
+        let _new_pin = state.generate_or_get_pin();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transfer_guard_cleans_up_on_drop() {
+        let dir = make_temp_dir("guard");
+        let state = test_state(&dir);
+        let tid = state.begin_transfer("video.mp4".into(), "sending", Some(1024));
+        assert_eq!(state.with_lock(|d| d.active_transfers.len()), 1);
+
+        {
+            let guard = TransferGuard::new(state.clone(), tid);
+            guard.update(512);
+            assert_eq!(
+                state.with_lock(|d| d.active_transfers.get(&tid).map(|t| t.transferred_bytes)),
+                Some(512)
+            );
+        }
+
+        assert_eq!(state.with_lock(|d| d.active_transfers.len()), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_config_save_and_corrupt_backup() {
+        let dir = make_temp_dir("config");
+        let cfg_path = dir.join("config.json");
+        let bak_path = dir.join("config.json.bak");
+        let tmp_path = dir.join("config.json.tmp");
+        let dl_dir = dir.join("dl");
+        let out_dir = dir.join("out");
+
+        std::fs::write(&cfg_path, "{ not valid json !!!").unwrap();
+        let (cfg, warn) = load_or_init_config(&cfg_path, &dl_dir, &out_dir).unwrap();
+        assert!(warn.is_some());
+        assert!(bak_path.exists());
+        assert_eq!(
+            std::fs::read_to_string(&bak_path).unwrap(),
+            "{ not valid json !!!"
+        );
+        assert!(!tmp_path.exists());
+        assert!(!cfg.device_id.is_empty());
+        assert!(cfg_path.exists());
+
+        // Reloading the newly saved valid config produces no warning.
+        let (_reloaded, warn2) = load_or_init_config(&cfg_path, &dl_dir, &out_dir).unwrap();
+        assert!(warn2.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

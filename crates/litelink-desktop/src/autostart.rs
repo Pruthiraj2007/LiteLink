@@ -12,7 +12,17 @@ pub fn set_start_with_windows(enable: bool) -> bool {
         };
         let cmd_val = format!("\"{}\"", exe.display());
         Command::new("reg")
-            .args(["add", RUN_KEY, "/v", APP_NAME, "/t", "REG_SZ", "/d", &cmd_val, "/f"])
+            .args([
+                "add",
+                RUN_KEY,
+                "/v",
+                APP_NAME,
+                "/t",
+                "REG_SZ",
+                "/d",
+                &cmd_val,
+                "/f",
+            ])
             .status()
             .map(|s| s.success())
             .unwrap_or(false)
@@ -23,6 +33,53 @@ pub fn set_start_with_windows(enable: bool) -> bool {
             .map(|s| s.success())
             .unwrap_or(false)
     }
+}
+
+/// Escape an executable path for the XDG Desktop Entry `Exec=` key.
+/// Follows the freedesktop Desktop Entry Specification quoting rules:
+/// quote reserved characters and escape `"`, `` ` ``, `$`, `\` inside quotes,
+/// and escape field-code `%` as `%%`.
+#[cfg(target_os = "linux")]
+fn escape_desktop_exec(path: &str) -> String {
+    let field_escaped = path.replace('%', "%%");
+    let needs_quotes = field_escaped.chars().any(|c| {
+        matches!(
+            c,
+            ' ' | '\t'
+                | '\n'
+                | '"'
+                | '\''
+                | '\\'
+                | '>'
+                | '<'
+                | '~'
+                | '|'
+                | '&'
+                | ';'
+                | '$'
+                | '*'
+                | '?'
+                | '#'
+                | '('
+                | ')'
+                | '`'
+        )
+    });
+
+    if !needs_quotes {
+        return field_escaped;
+    }
+
+    let mut out = String::with_capacity(field_escaped.len() + 2);
+    out.push('"');
+    for ch in field_escaped.chars() {
+        if matches!(ch, '"' | '`' | '$' | '\\') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
 }
 
 #[cfg(target_os = "linux")]
@@ -39,9 +96,9 @@ pub fn set_start_with_windows(enable: bool) -> bool {
         if std::fs::create_dir_all(&dir).is_err() {
             return false;
         }
+        let exec_val = escape_desktop_exec(&exe.to_string_lossy());
         let content = format!(
-            "[Desktop Entry]\nType=Application\nName=LiteLink\nExec=\"{}\"\nIcon=litelink\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
-            exe.display()
+            "[Desktop Entry]\nType=Application\nName=LiteLink\nExec={exec_val}\nIcon=litelink\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
         );
         std::fs::write(path, content).is_ok()
     } else if path.exists() {

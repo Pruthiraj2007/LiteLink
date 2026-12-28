@@ -6,21 +6,31 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.media.RingtoneManager
+import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.os.VibratorManager
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
+import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -28,15 +38,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.BufferedSink
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 data class TransferProgress(
     val fileName: String,
@@ -79,18 +96,39 @@ data class MirroredNotifItem(
 
 class LiteLinkService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .pingInterval(15, TimeUnit.SECONDS)
         .build()
-    private var ws: WebSocket? = null
+    private val wsRef = AtomicReference<WebSocket?>(null)
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var pairingJob: Job? = null
+
+    @Volatile
+    private var reconnectDelayMs = 2000L
+
+    @Volatile
+    private var lastSyncedClipboard: String? = null
 
     companion object {
         private const val CHANNEL_ID = "litelink_sync"
         private const val NOTIF_ID = 1001
 
+        /** Shared client for large file uploads/downloads with longer timeouts. */
+        val uploadHttp: OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(120, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.SECONDS)
+            .build()
+
         private val _connected = MutableStateFlow(false)
         val connected: StateFlow<Boolean> = _connected
+
+        private val _pairedPc = MutableStateFlow<PairedPc?>(null)
+        val pairedPc: StateFlow<PairedPc?> = _pairedPc
 
         private val _lastError = MutableStateFlow<String?>(null)
         val lastError: StateFlow<String?> = _lastError
@@ -113,6 +151,16 @@ class LiteLinkService : Service() {
         private val _mirroredNotifs = MutableStateFlow<List<MirroredNotifItem>>(emptyList())
         val mirroredNotifs: StateFlow<List<MirroredNotifItem>> = _mirroredNotifs
 
+        // Pairing state moved into service so it survives recomposition / rotation
+        private val _pendingPairCode = MutableStateFlow<String?>(null)
+        val pendingPairCode: StateFlow<String?> = _pendingPairCode
+
+        private val _pairMessage = MutableStateFlow("")
+        val pairMessage: StateFlow<String> = _pairMessage
+
+        private val _isPairing = MutableStateFlow(false)
+        val isPairing: StateFlow<Boolean> = _isPairing
+
         fun recordClipboardItem(text: String, source: String) {
             if (text.isBlank()) return
             val existing = _clipboardHistory.value.filterNot { it.text == text }
@@ -130,6 +178,13 @@ class LiteLinkService : Service() {
 
         fun setTransfer(progress: TransferProgress?) {
             _activeTransfer.value = progress
+        }
+
+        fun notifyPairedPcUpdated(pc: PairedPc?) {
+            _pairedPc.value = pc
+            if (pc != null) {
+                activeInstance?.reconnectNow()
+            }
         }
 
         @Volatile
@@ -152,39 +207,195 @@ class LiteLinkService : Service() {
             val next = (listOf(msg) + _recentEvents.value).take(12)
             _recentEvents.value = next
         }
+
+        /** Shared streaming RequestBody used by both MainActivity and ShareReceiverActivity. */
+        fun streamingFileBody(
+            ctx: Context,
+            uri: Uri,
+            fileName: String
+        ): RequestBody {
+            val totalSize = runCatching {
+                ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+            }.getOrNull()?.takeIf { it >= 0L } ?: -1L
+
+            return object : RequestBody() {
+                override fun contentType() = "application/octet-stream".toMediaType()
+                override fun contentLength() = totalSize
+                override fun writeTo(sink: BufferedSink) {
+                    val buf = ByteArray(64 * 1024)
+                    var sent = 0L
+                    var lastReport = 0L
+                    setTransfer(TransferProgress(fileName, "Uploading", 0L, totalSize))
+                    ctx.contentResolver.openInputStream(uri)?.use { input ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            sink.write(buf, 0, n)
+                            sent += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastReport > 120 || (totalSize > 0 && sent >= totalSize)) {
+                                setTransfer(TransferProgress(fileName, "Uploading", sent, totalSize))
+                                lastReport = now
+                            }
+                        }
+                    } ?: throw IllegalStateException("Cannot open input stream for $fileName")
+                }
+            }
+        }
+
+        /** Uploads a file URI to the paired PC using the shared long-timeout client. */
+        suspend fun uploadFileToPc(
+            ctx: Context,
+            pc: PairedPc,
+            uri: Uri,
+            fileName: String
+        ): Result<Unit> = withContext(Dispatchers.IO) {
+            try {
+                val encoded = URLEncoder.encode(fileName, "UTF-8")
+                val body = streamingFileBody(ctx, uri, fileName)
+                val req = Request.Builder()
+                    .url("http://${pc.ip}:${pc.port}/api/upload?name=$encoded")
+                    .header("X-LiteLink-Token", pc.token)
+                    .put(body)
+                    .build()
+                uploadHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val err = "Upload failed (HTTP ${resp.code}): $fileName"
+                        logEvent(err)
+                        Result.failure(IllegalStateException(err))
+                    } else {
+                        logEvent("Sent file: $fileName")
+                        Result.success(Unit)
+                    }
+                }
+            } catch (t: Throwable) {
+                val err = "Upload failed: ${t.message ?: fileName}"
+                logEvent(err)
+                Result.failure(t)
+            } finally {
+                setTransfer(null)
+            }
+        }
+
+        /** Sends plain text to the PC clipboard endpoint (used by ShareReceiverActivity for EXTRA_TEXT). */
+        suspend fun uploadTextToPc(pc: PairedPc, text: String): Result<Unit> = withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = JSONObject().apply { put("text", text) }.toString()
+                val req = Request.Builder()
+                    .url("http://${pc.ip}:${pc.port}/api/clipboard")
+                    .header("X-LiteLink-Token", pc.token)
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .build()
+                uploadHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        error("HTTP ${resp.code}")
+                    }
+                }
+                recordClipboardItem(text, "Phone")
+                logEvent("Shared text (${text.take(28)}${if (text.length > 28) "…" else ""})")
+            }.onFailure { err ->
+                logEvent("Failed to share text: ${err.message ?: "unknown"}")
+            }
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
+        _pairedPc.value = Prefs.loadPairedPc(this)
         ensureChannel()
-        startForeground(NOTIF_ID, buildStatusNotification("Ready — searching for your PC"))
+        startForegroundWithType("Ready — searching for your PC")
+        acquireWifiLock()
 
         scope.launch { DiscoveryClient.broadcastLoop(applicationContext) }
         scope.launch { connectLoop() }
         scope.launch { telemetryLoop() }
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        _pairedPc.value = Prefs.loadPairedPc(this)
+        return START_STICKY
+    }
+
+    /** Android 15 (API 35) dataSync foreground service timeout handler. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        logEvent("Background sync paused by Android 15 timeout")
+        closeWebSocket("FGS timeout")
+        stopSelf()
+    }
+
     override fun onDestroy() {
         activeInstance = null
+        pairingJob?.cancel()
         _connected.value = false
-        ws?.close(1000, "Service stopped")
+        closeWebSocket("Service stopped")
+        releaseWifiLock()
         scope.cancel()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun startForegroundWithType(text: String) {
+        val notif = buildStatusNotification(text)
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, NOTIF_ID, notif, type)
+    }
+
+    private fun acquireWifiLock() {
+        runCatching {
+            if (wifiLock?.isHeld == true) return
+            val wm = applicationContext.getSystemService(WifiManager::class.java) ?: return
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm.createWifiLock(mode, "litelink:ws_keepalive").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun releaseWifiLock() {
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        wifiLock = null
+    }
+
+    private fun closeWebSocket(reason: String) {
+        wsRef.getAndSet(null)?.close(1000, reason)
+    }
+
+    fun disconnect() {
+        closeWebSocket("Unpaired")
+        _connected.value = false
+        _pcBattery.value = null
+        _pairedPc.value = null
+        _lastError.value = null
+        cancelPairing()
+        updateStatus("Unpaired — ready to connect")
+        logEvent("Disconnected from PC")
+    }
+
     fun reconnectNow() {
-        ws?.cancel()
-        ws = null
+        wsRef.getAndSet(null)?.cancel()
         _connected.value = false
         _lastError.value = null
+        reconnectDelayMs = 2000L
+        _pairedPc.value = Prefs.loadPairedPc(this)
         scope.launch { connectOnce() }
     }
 
-    fun sendJson(obj: JSONObject) {
-        ws?.send(obj.toString())
+    fun sendJson(obj: JSONObject): Boolean {
+        return wsRef.get()?.send(obj.toString()) == true
     }
 
     fun ringPc() {
@@ -199,38 +410,217 @@ class LiteLinkService : Service() {
         })
     }
 
-    fun pushClipboardNow(): Boolean {
+    fun pushClipboardNow(auto: Boolean = false): Boolean {
         val cm = getSystemService(ClipboardManager::class.java) ?: return false
-        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: return false
+        val text = runCatching {
+            cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+        }.getOrNull() ?: return false
         if (text.isEmpty()) return false
-        sendJson(JSONObject().apply {
+        if (auto && text == lastSyncedClipboard) return false
+
+        val pc = Prefs.loadPairedPc(this) ?: return false
+        lastSyncedClipboard = text
+
+        val sentWs = sendJson(JSONObject().apply {
             put("type", "clipboard_set")
             put("text", text)
         })
-        recordClipboardItem(text, "Phone")
-        logEvent("Sent clipboard (${text.take(28)}${if (text.length > 28) "…" else ""})")
+        if (!sentWs) {
+            scope.launch { uploadTextToPc(pc, text) }
+        } else {
+            recordClipboardItem(text, "Phone")
+            logEvent("Sent clipboard (${text.take(28)}${if (text.length > 28) "…" else ""})")
+        }
         return true
+    }
+
+    /** Initiates 6-digit PIN pairing with 90s timeout, immediate 4xx handling, and double-tap guard. */
+    fun startPairing(
+        pc: DiscoveredPc,
+        onApproved: (PairedPc) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        if (_isPairing.value) return
+        _isPairing.value = true
+        _pendingPairCode.value = null
+        _pairMessage.value = "Requesting pairing with ${pc.name}…"
+
+        pairingJob?.cancel()
+        pairingJob = scope.launch {
+            try {
+                val payload = JSONObject().apply {
+                    put("device_id", Prefs.deviceId(this@LiteLinkService))
+                    put("device_name", Prefs.deviceName(this@LiteLinkService))
+                    put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
+                    put("platform", "android")
+                }.toString()
+
+                val req = Request.Builder()
+                    .url("http://${pc.ip}:${pc.port}/api/pair/request")
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .build()
+
+                val initResp = runCatching {
+                    http.newCall(req).execute().use { r ->
+                        val body = r.body?.string().orEmpty()
+                        if (!r.isSuccessful) {
+                            val errMsg = runCatching { JSONObject(body).optString("error") }.getOrNull()
+                                ?.takeIf { it.isNotBlank() }
+                                ?: "Pairing rejected (HTTP ${r.code})"
+                            if (r.code in 400..499) {
+                                withContext(Dispatchers.Main) { onError(errMsg) }
+                                return@launch
+                            }
+                            null
+                        } else {
+                            JSONObject(body)
+                        }
+                    }
+                }.getOrNull()
+
+                if (initResp == null) {
+                    val msg = "Could not reach ${pc.name} at ${pc.ip}:${pc.port}"
+                    withContext(Dispatchers.Main) { onError(msg) }
+                    return@launch
+                }
+
+                val reqId = initResp.optString("request_id")
+                val code = initResp.optString("verification_code")
+                if (reqId.isBlank() || code.isBlank()) {
+                    withContext(Dispatchers.Main) { onError("Invalid pairing response from ${pc.name}") }
+                    return@launch
+                }
+
+                _pendingPairCode.value = code
+                _pairMessage.value = "Approve this code on ${pc.name} (expires in 90s)"
+
+                repeat(90) {
+                    delay(1000)
+                    val pollReq = Request.Builder()
+                        .url("http://${pc.ip}:${pc.port}/api/pair/status/$reqId")
+                        .build()
+                    val statusResult = runCatching {
+                        http.newCall(pollReq).execute().use { r ->
+                            if (r.code in 400..499) {
+                                return@use Pair(r.code, r.body?.string().orEmpty())
+                            }
+                            if (!r.isSuccessful) return@use null
+                            Pair(r.code, r.body?.string().orEmpty())
+                        }
+                    }.getOrNull() ?: return@repeat
+
+                    if (statusResult.first in 400..499) {
+                        val msg = "Pairing session expired or rejected (HTTP ${statusResult.first})"
+                        withContext(Dispatchers.Main) { onError(msg) }
+                        return@launch
+                    }
+
+                    val statusJson = runCatching { JSONObject(statusResult.second) }.getOrNull() ?: return@repeat
+                    when (statusJson.optString("status")) {
+                        "approved" -> {
+                            val token = statusJson.optString("token")
+                            if (token.isBlank()) {
+                                withContext(Dispatchers.Main) { onError("PC approved without token. Try again.") }
+                                return@launch
+                            }
+                            val newPaired = PairedPc(
+                                deviceId = statusJson.optString("pc_device_id").ifBlank { pc.deviceId },
+                                name = statusJson.optString("pc_name", pc.name),
+                                ip = pc.ip,
+                                port = pc.port,
+                                token = token
+                            )
+                            Prefs.savePairedPc(this@LiteLinkService, newPaired)
+                            _pairedPc.value = newPaired
+                            reconnectNow()
+                            withContext(Dispatchers.Main) { onApproved(newPaired) }
+                            return@launch
+                        }
+                        "rejected", "expired" -> {
+                            withContext(Dispatchers.Main) { onError("Pairing ${statusJson.optString("status")} on ${pc.name}") }
+                            return@launch
+                        }
+                    }
+                }
+                withContext(Dispatchers.Main) { onError("Pairing timed out after 90 seconds.") }
+            } finally {
+                _pendingPairCode.value = null
+                _pairMessage.value = ""
+                _isPairing.value = false
+            }
+        }
+    }
+
+    fun cancelPairing() {
+        pairingJob?.cancel()
+        pairingJob = null
+        _pendingPairCode.value = null
+        _pairMessage.value = ""
+        _isPairing.value = false
+    }
+
+    /** Enqueues a file upload through the service scope (used by ShareReceiverActivity). */
+    fun enqueueUpload(uri: Uri, fileName: String) {
+        val pc = Prefs.loadPairedPc(this) ?: return
+        scope.launch {
+            uploadFileToPc(applicationContext, pc, uri, fileName)
+        }
+    }
+
+    /** Enqueues plain-text sharing through the service scope (used by ShareReceiverActivity). */
+    fun enqueueShareText(text: String) {
+        val pc = Prefs.loadPairedPc(this) ?: return
+        scope.launch {
+            val sentWs = sendJson(JSONObject().apply {
+                put("type", "clipboard_set")
+                put("text", text)
+            })
+            if (sentWs) {
+                recordClipboardItem(text, "Phone")
+                logEvent("Shared text (${text.take(28)}${if (text.length > 28) "…" else ""})")
+            } else {
+                uploadTextToPc(pc, text)
+            }
+        }
     }
 
     private suspend fun connectLoop() {
         while (scope.isActive) {
-            if (!_connected.value && ws == null) {
+            val pc = Prefs.loadPairedPc(this)
+            if (pc != null && !_connected.value && wsRef.get() == null) {
                 connectOnce()
+                val wait = reconnectDelayMs
+                reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(30_000L)
+                delay(wait)
+            } else {
+                delay(4000)
             }
-            delay(4000)
         }
     }
 
     private fun connectOnce() {
         val pc = Prefs.loadPairedPc(this) ?: run {
             _connected.value = false
+            _pairedPc.value = null
             return
         }
+        if (pc.token.isBlank()) {
+            _connected.value = false
+            _lastError.value = "Invalid pairing token. Please pair again."
+            return
+        }
+        _pairedPc.value = pc
+
+        val encodedToken = URLEncoder.encode(pc.token, "UTF-8")
         val req = Request.Builder()
-            .url("ws://${pc.ip}:${pc.port}/ws?token=${pc.token}")
+            .url("ws://${pc.ip}:${pc.port}/ws?token=$encodedToken")
             .build()
-        ws = http.newWebSocket(req, object : WebSocketListener() {
+
+        var createdWs: WebSocket? = null
+        val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (wsRef.get() !== webSocket) return
+                reconnectDelayMs = 2000L
                 _connected.value = true
                 _lastError.value = null
                 updateStatus("Synced with ${pc.name}")
@@ -245,26 +635,31 @@ class LiteLinkService : Service() {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (wsRef.get() !== webSocket) return
                 handleServerMessage(pc, text)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (!wsRef.compareAndSet(webSocket, null)) return
                 _connected.value = false
-                ws = null
                 updateStatus("Reconnecting to ${pc.name}…")
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (!wsRef.compareAndSet(webSocket, null)) return
                 _connected.value = false
-                ws = null
                 if (response?.code == 401) {
                     Prefs.clearPairedPc(this@LiteLinkService)
+                    _pairedPc.value = null
                     _lastError.value = "Pairing was revoked on PC. Please pair again."
                 } else {
                     _lastError.value = "Cannot reach ${pc.ip}:${pc.port} — check same Wi-Fi & Private network"
                 }
             }
-        })
+        }
+        createdWs = http.newWebSocket(req, listener)
+        val prev = wsRef.getAndSet(createdWs)
+        prev?.cancel()
     }
 
     private fun handleServerMessage(pc: PairedPc, raw: String) {
@@ -281,8 +676,13 @@ class LiteLinkService : Service() {
             "clipboard_update" -> {
                 if (msg.optString("source") != Prefs.deviceName(this)) {
                     val text = msg.optString("text")
-                    val cm = getSystemService(ClipboardManager::class.java)
-                    cm?.setPrimaryClip(ClipData.newPlainText("LiteLink", text))
+                    lastSyncedClipboard = text
+                    mainHandler.post {
+                        runCatching {
+                            val cm = getSystemService(ClipboardManager::class.java)
+                            cm?.setPrimaryClip(ClipData.newPlainText("LiteLink", text))
+                        }
+                    }
                     recordClipboardItem(text, msg.optString("source", "PC"))
                     logEvent("Clipboard from PC: ${text.take(28)}")
                 }
@@ -306,33 +706,59 @@ class LiteLinkService : Service() {
             "request_clipboard_push" -> pushClipboardNow()
             "unpaired" -> {
                 Prefs.clearPairedPc(this)
-                ws?.close(1000, "Unpaired")
-                ws = null
-                _connected.value = false
+                disconnect()
                 logEvent("Unpaired by PC")
             }
         }
     }
 
     private fun downloadFile(pc: PairedPc, id: String, name: String) {
+        val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "download" }
         val req = Request.Builder()
             .url("http://${pc.ip}:${pc.port}/api/files/$id")
             .header("X-LiteLink-Token", pc.token)
             .build()
-        runCatching {
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return
-                val dir = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "LiteLink"
-                ).apply { mkdirs() }
-                val dest = File(dir, name.replace(Regex("[\\\\/:*?\"<>|]"), "_"))
+
+        var mediaUri: Uri? = null
+        try {
+            uploadHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    logEvent("Download failed (HTTP ${resp.code}): $safeName")
+                    return
+                }
                 val total = resp.body?.contentLength() ?: -1L
+                val bodyStream = resp.body?.byteStream() ?: run {
+                    logEvent("Download empty: $safeName")
+                    return
+                }
+
+                setTransfer(TransferProgress(safeName, "Downloading", 0L, total))
+
+                val outStream = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                        put(MediaStore.Downloads.MIME_TYPE, resp.header("Content-Type") ?: "application/octet-stream")
+                        put(MediaStore.Downloads.RELATIVE_PATH, "Download/LiteLink")
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: throw IllegalStateException("MediaStore insert failed for $safeName")
+                    mediaUri = uri
+                    contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Cannot open MediaStore stream for $safeName")
+                } else {
+                    @Suppress("DEPRECATION")
+                    val dir = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        "LiteLink"
+                    ).apply { mkdirs() }
+                    FileOutputStream(File(dir, safeName))
+                }
+
                 var received = 0L
                 val buf = ByteArray(64 * 1024)
-                setTransfer(TransferProgress(name, "Downloading", 0L, total))
-                resp.body?.byteStream()?.use { input ->
-                    FileOutputStream(dest).use { out ->
+                bodyStream.use { input ->
+                    outStream.use { out ->
                         var lastReport = 0L
                         while (true) {
                             val n = input.read(buf)
@@ -341,15 +767,29 @@ class LiteLinkService : Service() {
                             received += n
                             val now = System.currentTimeMillis()
                             if (now - lastReport > 120 || (total > 0 && received >= total)) {
-                                setTransfer(TransferProgress(name, "Downloading", received, total))
+                                setTransfer(TransferProgress(safeName, "Downloading", received, total))
                                 lastReport = now
                             }
                         }
                     }
                 }
-                setTransfer(null)
-                logEvent("Saved $name to Downloads/LiteLink")
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaUri != null) {
+                    val doneValues = ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }
+                    contentResolver.update(mediaUri!!, doneValues, null, null)
+                    mediaUri = null // committed successfully
+                }
+                logEvent("Saved $safeName to Downloads/LiteLink")
             }
+        } catch (t: Throwable) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaUri != null) {
+                runCatching { contentResolver.delete(mediaUri!!, null, null) }
+            }
+            logEvent("Download error: ${t.message ?: safeName}")
+        } finally {
+            setTransfer(null)
         }
     }
 
@@ -431,14 +871,23 @@ class LiteLinkService : Service() {
     }
 
     private fun triggerRing() {
-        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-        val ringtone = RingtoneManager.getRingtone(this, uri)
-        ringtone?.play()
-        val vib = getSystemService(Vibrator::class.java)
-        vib?.vibrate(VibrationEffect.createOneShot(1500, VibrationEffect.DEFAULT_AMPLITUDE))
-        scope.launch {
-            delay(6000)
-            ringtone?.stop()
+        runCatching {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            val ringtone = RingtoneManager.getRingtone(this, uri)
+            ringtone?.play()
+            scope.launch {
+                delay(6000)
+                runCatching { ringtone?.stop() }
+            }
+        }
+        runCatching {
+            val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                getSystemService(VibratorManager::class.java)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Vibrator::class.java)
+            }
+            vib?.vibrate(VibrationEffect.createOneShot(1500, VibrationEffect.DEFAULT_AMPLITUDE))
         }
     }
 
@@ -474,7 +923,9 @@ class LiteLinkService : Service() {
             .build()
 
     private fun updateStatus(text: String) {
-        getSystemService(NotificationManager::class.java)
-            .notify(NOTIF_ID, buildStatusNotification(text))
+        runCatching {
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIF_ID, buildStatusNotification(text))
+        }
     }
 }

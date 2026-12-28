@@ -47,8 +47,12 @@ fn main() -> Result<()> {
 
     let server_state = state.clone();
     rt.spawn(async move {
-        if let Err(err) = server::run_server(server_state).await {
-            eprintln!("[litelink] Server error: {err:?}");
+        if let Err(err) = server::run_server(server_state.clone()).await {
+            let msg = format!("Server failed to start: {err}");
+            eprintln!("[litelink] {msg}: {err:?}");
+            server_state.push_activity(format!("ERROR: {msg}"));
+            log_startup_error(&format!("{msg}\n{err:?}"));
+            notifier::show_windows_toast("LiteLink server error", &msg);
         }
     });
 
@@ -116,4 +120,22 @@ fn main() -> Result<()> {
         let _ = tokio::signal::ctrl_c().await;
     });
     Ok(())
+}
+
+/// Append fatal startup/bind errors to a log file in the config directory so
+/// failures remain diagnosable even under `windows_subsystem = "windows"`.
+fn log_startup_error(message: &str) {
+    if let Some(proj) = directories::ProjectDirs::from("dev", "litelink", "LiteLink") {
+        let dir = proj.config_dir();
+        let _ = std::fs::create_dir_all(dir);
+        let log_path = dir.join("litelink.log");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path)
+        {
+            use std::io::Write;
+            let _ = writeln!(file, "[{}] {message}", state::unix_now());
+        }
+    }
 }

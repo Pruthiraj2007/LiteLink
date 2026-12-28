@@ -15,17 +15,32 @@ pub fn take_show_request() -> bool {
 }
 
 fn ping_existing_instance(port: u16) {
-    use std::io::Write;
-    use std::net::{SocketAddr, TcpStream};
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, SocketAddr, TcpStream};
     use std::time::Duration;
 
-    if let Ok(addr) = format!("127.0.0.1:{port}").parse::<SocketAddr>() {
+    let Ok(addr) = format!("127.0.0.1:{port}").parse::<SocketAddr>() else {
+        return;
+    };
+
+    // Retry briefly in case the existing instance is still finishing HTTP bind.
+    for attempt in 0..3 {
         if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(600)) {
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
             let req = format!(
                 "GET /api/internal/show HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
             );
-            let _ = stream.write_all(req.as_bytes());
-            let _ = stream.flush();
+            if stream.write_all(req.as_bytes()).is_ok() {
+                let _ = stream.flush();
+                let _ = stream.shutdown(Shutdown::Write);
+                let mut buf = [0u8; 256];
+                let _ = stream.read(&mut buf);
+                return;
+            }
+        }
+        if attempt < 2 {
+            std::thread::sleep(Duration::from_millis(120));
         }
     }
 }
@@ -60,7 +75,9 @@ mod win_single {
     }
 
     pub fn acquire_or_focus(port: u16) -> Option<InstanceGuard> {
-        let name: Vec<u16> = "Local\\LiteLinkDesktopSingleInstance\0".encode_utf16().collect();
+        let name: Vec<u16> = "Local\\LiteLinkDesktopSingleInstance\0"
+            .encode_utf16()
+            .collect();
         let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
         if handle.is_null() {
             return Some(InstanceGuard(std::ptr::null_mut()));
@@ -81,31 +98,81 @@ mod win_single {
 pub use win_single::acquire_or_focus;
 
 #[cfg(target_os = "linux")]
-pub struct InstanceGuard(std::path::PathBuf);
+mod linux_single {
+    use std::fs::{self, File, OpenOptions};
+    use std::os::unix::io::AsRawFd;
+    use std::path::PathBuf;
 
-#[cfg(target_os = "linux")]
-impl Drop for InstanceGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+
+    extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
     }
-}
 
-#[cfg(target_os = "linux")]
-pub fn acquire_or_focus(port: u16) -> Option<InstanceGuard> {
-    let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
-    let lock_path = std::path::PathBuf::from(format!("/tmp/litelink-{user}.pid"));
-    if lock_path.exists() {
-        if let Ok(pid_str) = std::fs::read_to_string(&lock_path) {
-            let pid = pid_str.trim();
-            if !pid.is_empty() && std::path::Path::new(&format!("/proc/{pid}")).exists() {
-                ping_existing_instance(port);
-                return None;
+    /// Holds the locked file descriptor open for the lifetime of the process.
+    /// The kernel releases the lock automatically on normal exit or SIGKILL,
+    /// so stale PID/lock files can never block relaunch.
+    pub struct InstanceGuard {
+        _file: File,
+    }
+
+    fn lock_file_path() -> PathBuf {
+        if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
+            let dir = PathBuf::from(runtime_dir);
+            if !dir.as_os_str().is_empty() && dir.is_dir() {
+                return dir.join("litelink.lock");
             }
         }
+        if let Some(base) = directories::BaseDirs::new() {
+            let dir = base.config_dir().join("litelink");
+            if fs::create_dir_all(&dir).is_ok() {
+                return dir.join("litelink.lock");
+            }
+        }
+        let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
+        PathBuf::from(format!("/tmp/litelink-{user}.lock"))
     }
-    let _ = std::fs::write(&lock_path, std::process::id().to_string());
-    Some(InstanceGuard(lock_path))
+
+    pub fn acquire_or_focus(port: u16) -> Option<InstanceGuard> {
+        let lock_path = lock_file_path();
+        if let Some(parent) = lock_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+
+        let file = match OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+        {
+            Ok(f) => f,
+            Err(err) => {
+                eprintln!(
+                    "[litelink] Warning: could not open lock file {}: {err}",
+                    lock_path.display()
+                );
+                return Some(InstanceGuard {
+                    _file: match File::open("/dev/null") {
+                        Ok(f) => f,
+                        Err(_) => return None,
+                    },
+                });
+            }
+        };
+
+        let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+        if rc != 0 {
+            super::ping_existing_instance(port);
+            return None;
+        }
+
+        Some(InstanceGuard { _file: file })
+    }
 }
+
+#[cfg(target_os = "linux")]
+pub use linux_single::{acquire_or_focus, InstanceGuard};
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub struct InstanceGuard;

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path as StdPath, PathBuf};
 
 use anyhow::{Context, Result};
 use axum::body::Body;
@@ -17,7 +17,7 @@ use litelink_core::protocol::{
     PairStatusResponse, PhoneNotification, QrPairRequest, QrPairResponse, ReceivedFileInfo,
     ServerMessage, StatusResponse,
 };
-use litelink_core::security::unique_destination_path;
+use litelink_core::security::sanitize_filename;
 use litelink_core::{MAX_CLIPBOARD_BYTES, PROTOCOL_VERSION, STREAM_BUFFER_BYTES};
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio_util::io::ReaderStream;
@@ -25,27 +25,47 @@ use tokio_util::io::ReaderStream;
 use crate::clipboard::write_system_clipboard;
 use crate::media::{handle_pc_media_command, trigger_pc_ring};
 use crate::notifier::{handle_phone_notification, show_windows_toast};
-use crate::state::{unix_now, AppState, PairApprovalState};
+use crate::state::{
+    unix_now, AppState, PairApprovalState, PinVerifyResult, TransferGuard,
+    PAIRING_REQUEST_TTL_SECS,
+};
+
+const PAIRING_JSON_LIMIT_BYTES: usize = 64 * 1024;
+const CLIPBOARD_JSON_LIMIT_BYTES: usize = MAX_CLIPBOARD_BYTES + 4096;
+const MAX_WS_MESSAGE_BYTES: usize = MAX_CLIPBOARD_BYTES + 8192;
+const WS_PING_INTERVAL_SECS: u64 = 25;
+const WS_IDLE_TIMEOUT_SECS: u64 = 75;
 
 pub async fn run_server(state: AppState) -> Result<()> {
     let port = state.config().port;
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
 
+    let pairing_routes = Router::new()
+        .route("/api/pair/qr", post(pair_qr_handler))
+        .route("/api/pair/pin", post(pair_pin_handler))
+        .route("/api/pair/request", post(pair_request_handler))
+        .layer(DefaultBodyLimit::max(PAIRING_JSON_LIMIT_BYTES));
+
+    let clipboard_routes = Router::new()
+        .route("/api/clipboard", post(post_clipboard_handler))
+        .layer(DefaultBodyLimit::max(CLIPBOARD_JSON_LIMIT_BYTES));
+
+    let upload_routes = Router::new()
+        .route("/api/upload", put(upload_file_handler))
+        .layer(DefaultBodyLimit::disable());
+
     let app = Router::new()
         .route("/", get(root_info_handler))
         .route("/api/info", get(root_info_handler))
         .route("/api/internal/show", get(internal_show_handler))
-        .route("/api/pair/qr", post(pair_qr_handler))
-        .route("/api/pair/pin", post(pair_pin_handler))
-        .route("/api/pair/request", post(pair_request_handler))
         .route("/api/pair/status/:request_id", get(pair_status_handler))
         .route("/api/status", get(status_handler))
         .route("/api/files", get(list_files_handler))
         .route("/api/files/:id", get(download_file_handler))
-        .route("/api/upload", put(upload_file_handler))
-        .route("/api/clipboard", post(post_clipboard_handler))
         .route("/ws", get(ws_handler))
-        .layer(DefaultBodyLimit::disable())
+        .merge(pairing_routes)
+        .merge(clipboard_routes)
+        .merge(upload_routes)
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(addr)
@@ -129,30 +149,57 @@ async fn pair_qr_handler(
 /// Pair a device using the 6-digit Pairing PIN shown on the PC.
 async fn pair_pin_handler(
     State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Json(req): Json<QrPairRequest>,
 ) -> Response {
-    let expected = state.generate_or_get_pin();
-    let candidate = req.qr_token.trim().replace(' ', "");
-    if candidate != expected {
+    if req.device_id.trim().is_empty() || req.device_name.trim().is_empty() {
         return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "error": "Wrong 6-digit PIN" })),
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Missing device details" })),
         )
             .into_response();
     }
-    let qr_token = state.config().qr_pair_token;
-    let Some(paired) = state.pair_with_qr_token(
-        &qr_token,
+    let paired = match state.pair_with_pin(
+        &addr.ip().to_string(),
+        &req.qr_token,
         req.device_id.trim().to_string(),
         req.device_name.trim().to_string(),
         req.model.trim().to_string(),
         req.platform.trim().to_string(),
-    ) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "ok": false, "error": "Pairing failed" })),
-        )
-            .into_response();
+    ) {
+        PinVerifyResult::Ok(dev) => dev,
+        PinVerifyResult::WrongPin {
+            remaining_attempts,
+            rotated,
+        } => {
+            let msg = if rotated {
+                "Too many failed attempts — PIN rotated. Check your PC for the new PIN."
+            } else {
+                "Wrong 6-digit PIN"
+            };
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "error": msg,
+                    "remaining_attempts": remaining_attempts,
+                    "rotated": rotated
+                })),
+            )
+                .into_response();
+        }
+        PinVerifyResult::RateLimited { retry_after_secs } => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, retry_after_secs.to_string())],
+                Json(serde_json::json!({
+                    "ok": false,
+                    "error": format!("Too many pairing attempts. Try again in {retry_after_secs}s."),
+                    "retry_after_secs": retry_after_secs
+                })),
+            )
+                .into_response();
+        }
     };
     let cfg = state.config();
     if cfg.show_toast_notifications {
@@ -215,30 +262,37 @@ async fn pair_status_handler(
     Path(request_id): Path<String>,
 ) -> Json<PairStatusResponse> {
     let cfg = state.config();
-    let resp = state.with_lock(|d| match d.pending_pairings.get(&request_id) {
-        None => PairStatusResponse::NotFound,
-        Some(p) => match &p.status {
-            PairApprovalState::Pending => PairStatusResponse::Pending {
-                verification_code: p.verification_code.clone(),
+    let resp = state.with_lock(|d| {
+        let now = unix_now();
+        let expired = d
+            .pending_pairings
+            .get(&request_id)
+            .is_some_and(|p| now.saturating_sub(p.requested_unix) >= PAIRING_REQUEST_TTL_SECS);
+        if expired {
+            d.pending_pairings.remove(&request_id);
+            return PairStatusResponse::NotFound;
+        }
+        match d.pending_pairings.get(&request_id) {
+            None => PairStatusResponse::NotFound,
+            Some(p) => match &p.status {
+                PairApprovalState::Pending => PairStatusResponse::Pending {
+                    verification_code: p.verification_code.clone(),
+                },
+                PairApprovalState::Approved { token } => PairStatusResponse::Approved {
+                    token: token.clone(),
+                    pc_name: cfg.device_name.clone(),
+                    pc_device_id: cfg.device_id.clone(),
+                    protocol_version: PROTOCOL_VERSION,
+                },
+                PairApprovalState::Rejected => PairStatusResponse::Rejected,
             },
-            PairApprovalState::Approved { token } => PairStatusResponse::Approved {
-                token: token.clone(),
-                pc_name: cfg.device_name.clone(),
-                pc_device_id: cfg.device_id.clone(),
-                protocol_version: PROTOCOL_VERSION,
-            },
-            PairApprovalState::Rejected => PairStatusResponse::Rejected,
-        },
+        }
     });
     Json(resp)
 }
 
-async fn status_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-) -> Response {
-    if authenticate(&state, &headers, &query).is_none() {
+async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if authenticate_header(&state, &headers).is_none() {
         return unauthorized();
     }
     let resp = state.with_lock(|d| StatusResponse {
@@ -253,12 +307,8 @@ async fn status_handler(
     Json(resp).into_response()
 }
 
-async fn list_files_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-) -> Response {
-    if authenticate(&state, &headers, &query).is_none() {
+async fn list_files_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if authenticate_header(&state, &headers).is_none() {
         return unauthorized();
     }
     Json(state.offered_files_list()).into_response()
@@ -269,9 +319,8 @@ async fn download_file_handler(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    if authenticate(&state, &headers, &query).is_none() {
+    if authenticate_header(&state, &headers).is_none() {
         return unauthorized();
     }
 
@@ -285,40 +334,34 @@ async fn download_file_handler(
     };
 
     let transfer_id = state.begin_transfer(info.name.clone(), "sending", Some(info.size));
-    let stream_state = state.clone();
-    let mut sent_bytes: u64 = 0;
-    let stream = ReaderStream::with_capacity(file, STREAM_BUFFER_BYTES).map(move |chunk_res| {
-        if let Ok(ref chunk) = chunk_res {
-            sent_bytes += chunk.len() as u64;
-            stream_state.update_transfer(transfer_id, sent_bytes);
-        }
-        chunk_res
-    });
-    let cleanup_state = state.clone();
+    let guard = TransferGuard::new(state.clone(), transfer_id);
+    let sent_bytes: u64 = 0;
+    let stream = ReaderStream::with_capacity(file, STREAM_BUFFER_BYTES);
     let body = Body::from_stream(futures_util::stream::unfold(
-        (Box::pin(stream), Some(cleanup_state), transfer_id),
-        |(mut inner, st, tid)| async move {
+        (Box::pin(stream), guard, sent_bytes),
+        |(mut inner, guard, mut sent)| async move {
             match inner.next().await {
-                Some(item) => Some((item, (inner, st, tid))),
-                None => {
-                    if let Some(s) = st {
-                        s.finish_transfer(tid);
+                Some(item) => {
+                    if let Ok(ref chunk) = item {
+                        sent += chunk.len() as u64;
+                        guard.update(sent);
                     }
+                    Some((item, (inner, guard, sent)))
+                }
+                None => {
+                    guard.finish();
                     None
                 }
             }
         },
     ));
-    let safe_disposition = info.name.replace(['"', '\r', '\n'], "_");
+    let content_disposition = content_disposition_attachment(&info.name);
 
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .header(header::CONTENT_LENGTH, info.size.to_string())
-        .header(
-            header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{safe_disposition}\""),
-        )
+        .header(header::CONTENT_DISPOSITION, content_disposition)
         .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
@@ -330,7 +373,7 @@ async fn upload_file_handler(
     Query(query): Query<HashMap<String, String>>,
     body: Body,
 ) -> Response {
-    let Some(device) = authenticate(&state, &headers, &query) else {
+    let Some(device) = authenticate_header(&state, &headers) else {
         return unauthorized();
     };
 
@@ -354,15 +397,8 @@ async fn upload_file_handler(
             .into_response();
     }
 
-    let dest_path = unique_destination_path(&download_dir, raw_name);
-    let saved_name = dest_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("upload.bin")
-        .to_string();
-
-    let file = match tokio::fs::File::create(&dest_path).await {
-        Ok(f) => f,
+    let (dest_path, std_file) = match create_unique_file_atomic(&download_dir, raw_name) {
+        Ok(res) => res,
         Err(err) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -371,8 +407,15 @@ async fn upload_file_handler(
                 .into_response();
         }
     };
+    let saved_name = dest_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("upload.bin")
+        .to_string();
 
+    let file = tokio::fs::File::from_std(std_file);
     let transfer_id = state.begin_transfer(saved_name.clone(), "receiving", total_bytes);
+    let guard = TransferGuard::new(state.clone(), transfer_id);
     let mut writer = BufWriter::with_capacity(STREAM_BUFFER_BYTES, file);
     let mut stream = body.into_data_stream();
     let mut written: u64 = 0;
@@ -381,7 +424,7 @@ async fn upload_file_handler(
         let chunk = match chunk_res {
             Ok(c) => c,
             Err(err) => {
-                state.finish_transfer(transfer_id);
+                drop(writer);
                 let _ = tokio::fs::remove_file(&dest_path).await;
                 return (
                     StatusCode::BAD_REQUEST,
@@ -392,7 +435,7 @@ async fn upload_file_handler(
         };
 
         if let Err(err) = writer.write_all(&chunk).await {
-            state.finish_transfer(transfer_id);
+            drop(writer);
             let _ = tokio::fs::remove_file(&dest_path).await;
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -401,11 +444,11 @@ async fn upload_file_handler(
                 .into_response();
         }
         written += chunk.len() as u64;
-        state.update_transfer(transfer_id, written);
+        guard.update(written);
     }
 
     if let Err(err) = writer.flush().await {
-        state.finish_transfer(transfer_id);
+        drop(writer);
         let _ = tokio::fs::remove_file(&dest_path).await;
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -413,7 +456,7 @@ async fn upload_file_handler(
         )
             .into_response();
     }
-    state.finish_transfer(transfer_id);
+    guard.finish();
 
     let info = ReceivedFileInfo {
         name: saved_name.clone(),
@@ -446,10 +489,9 @@ struct ClipboardPost {
 async fn post_clipboard_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
     Json(payload): Json<ClipboardPost>,
 ) -> Response {
-    let Some(device) = authenticate(&state, &headers, &query) else {
+    let Some(device) = authenticate_header(&state, &headers) else {
         return unauthorized();
     };
     apply_incoming_clipboard(&state, payload.text, device.name);
@@ -463,10 +505,12 @@ async fn ws_handler(
     Query(query): Query<HashMap<String, String>>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let Some(device) = authenticate(&state, &headers, &query) else {
+    let Some(device) = authenticate_ws(&state, &headers, &query) else {
         return unauthorized();
     };
-    ws.on_upgrade(move |socket| handle_ws_client(state, socket, addr, device))
+    ws.max_message_size(MAX_WS_MESSAGE_BYTES)
+        .max_frame_size(MAX_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| handle_ws_client(state, socket, addr, device))
 }
 
 async fn handle_ws_client(
@@ -512,9 +556,21 @@ async fn handle_ws_client(
 
     let mut telemetry_tick = tokio::time::interval(std::time::Duration::from_secs(20));
     telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut ping_tick =
+        tokio::time::interval(std::time::Duration::from_secs(WS_PING_INTERVAL_SECS));
+    ping_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_activity = tokio::time::Instant::now();
 
     loop {
         tokio::select! {
+            _ = ping_tick.tick() => {
+                if last_activity.elapsed() > std::time::Duration::from_secs(WS_IDLE_TIMEOUT_SECS) {
+                    break;
+                }
+                if sender.send(Message::Ping(Vec::new())).await.is_err() {
+                    break;
+                }
+            }
             _ = telemetry_tick.tick() => {
                 if send_json(&mut sender, &crate::power::read_pc_telemetry()).await.is_err() {
                     break;
@@ -525,7 +581,9 @@ async fn handle_ws_client(
                     Ok(msg) => {
                         if matches!(msg, ServerMessage::Unpaired) {
                             let still_paired = state.with_lock(|d| {
-                                d.config.paired_devices.iter().any(|x| x.device_id == paired.device_id)
+                                d.config.paired_devices.iter().any(|x| {
+                                    x.device_id == paired.device_id && x.token == paired.token
+                                })
                             });
                             if still_paired {
                                 continue;
@@ -544,6 +602,7 @@ async fn handle_ws_client(
             incoming = receiver.next() => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
+                        last_activity = tokio::time::Instant::now();
                         if text.len() > MAX_CLIPBOARD_BYTES + 4096 {
                             continue;
                         }
@@ -623,7 +682,9 @@ async fn handle_ws_client(
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => break,
-                    Some(Ok(_)) => {}
+                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => {
+                        last_activity = tokio::time::Instant::now();
+                    }
                     Some(Err(_)) => break,
                 }
             }
@@ -637,11 +698,28 @@ fn apply_incoming_clipboard(state: &AppState, text: String, source: String) {
     if text.is_empty() || text.len() > MAX_CLIPBOARD_BYTES {
         return;
     }
-    if let Some(entry) = state.record_clipboard(text, source) {
-        if state.config().auto_sync_clipboard {
-            if let Err(err) = write_system_clipboard(&entry.text) {
-                eprintln!("[litelink] Failed to update PC clipboard: {err}");
-            }
+    if state.is_same_clipboard(&text) {
+        return;
+    }
+    let char_count = text.chars().count();
+    let auto_sync = state.config().auto_sync_clipboard;
+    if auto_sync {
+        if let Err(err) = write_system_clipboard(&text) {
+            let msg = format!("Failed to update PC clipboard from {source}: {err}");
+            eprintln!("[litelink] {msg}");
+            state.push_activity(msg);
+            return;
+        }
+    }
+    if let Some(entry) = state.record_clipboard(text, source.clone()) {
+        if auto_sync {
+            state.push_activity(format!(
+                "Clipboard updated from {source} ({char_count} chars)"
+            ));
+        } else {
+            state.push_activity(format!(
+                "Clipboard received from {source} ({char_count} chars, auto-sync paused)"
+            ));
         }
         state.broadcast(ServerMessage::ClipboardUpdate {
             text: entry.text,
@@ -649,6 +727,101 @@ fn apply_incoming_clipboard(state: &AppState, text: String, source: String) {
             timestamp_unix: entry.timestamp_unix,
         });
     }
+}
+
+/// Atomically allocate a non-colliding file inside `dir` using `create_new(true)`
+/// to eliminate TOCTOU races between checking existence and creating the file.
+fn create_unique_file_atomic(
+    dir: &StdPath,
+    raw_name: &str,
+) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let safe_name = sanitize_filename(raw_name);
+    let candidate = dir.join(&safe_name);
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&candidate)
+    {
+        Ok(file) => return Ok((candidate, file)),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+
+    let path = StdPath::new(&safe_name);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("received_file");
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+
+    for idx in 1..=9999 {
+        let next = dir.join(format!("{stem} ({idx}){ext}"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&next)
+        {
+            Ok(file) => return Ok((next, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+
+    let fallback = dir.join(format!(
+        "{stem}_{}{ext}",
+        &litelink_core::config::generate_token()[..8]
+    ));
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&fallback)?;
+    Ok((fallback, file))
+}
+
+/// Build an RFC 5987 UTF-8 `Content-Disposition: attachment` header value with an ASCII fallback.
+fn content_disposition_attachment(name: &str) -> String {
+    let ascii_fallback: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii()
+                && !matches!(c, '"' | '\\' | '\r' | '\n' | ';')
+                && !c.is_ascii_control()
+            {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut encoded = String::with_capacity(name.len());
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'!' | b'#'
+                    | b'$'
+                    | b'&'
+                    | b'+'
+                    | b'-'
+                    | b'.'
+                    | b'^'
+                    | b'_'
+                    | b'`'
+                    | b'|'
+                    | b'~'
+            )
+        {
+            encoded.push(b as char);
+        } else {
+            encoded.push('%');
+            encoded.push_str(&format!("{b:02X}"));
+        }
+    }
+    format!("attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}")
 }
 
 async fn send_json(
@@ -660,7 +833,16 @@ async fn send_json(
     Ok(())
 }
 
-fn authenticate(
+/// Authenticate REST routes strictly via the `x-litelink-token` header.
+fn authenticate_header(state: &AppState, headers: &HeaderMap) -> Option<PairedDevice> {
+    let candidate = headers
+        .get("x-litelink-token")
+        .and_then(|v| v.to_str().ok())?;
+    state.authenticate_token(candidate)
+}
+
+/// Authenticate `/ws` via `x-litelink-token` header with `?token=` query fallback.
+fn authenticate_ws(
     state: &AppState,
     headers: &HeaderMap,
     query: &HashMap<String, String>,

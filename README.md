@@ -11,7 +11,8 @@
 A fast, low-RAM alternative to **vivo Office Kit** and **Windows Phone Link** built with **Rust**, **egui**, **Axum**, **Tokio**, and **Kotlin Jetpack Compose**.
 
 <p>
-  <a href="https://github.com/Pruthiraj2007/LiteLink/releases/latest">📦 Download Installers</a> •
+  <a href="https://pruthiraj2007.github.io/LiteLink/">🌐 Download Site</a> •
+  <a href="https://github.com/Pruthiraj2007/LiteLink/releases/latest">📦 GitHub Releases</a> •
   <a href="#-platforms--installers">💻 Platforms</a> •
   <a href="#-why-litelink">⚡ Benchmarks</a> •
   <a href="#-key-capabilities">✨ Features</a> •
@@ -63,13 +64,16 @@ Most phone-to-PC suites ship heavy Electron/Chromium/WebView2 or .NET runtimes t
 
 ## 💻 Platforms & Installers
 
-LiteLink **v0.4.0** ships first-class **Windows**, **Linux**, and **Android** builds from a single unified repository. Download ready-to-use installers from [GitHub Releases](https://github.com/Pruthiraj2007/LiteLink/releases/latest).
+LiteLink **v0.5.0** ships first-class **Windows**, **Linux**, and **Android** builds from a single unified repository. Download ready-to-use installers from the [LiteLink Download Site](https://pruthiraj2007.github.io/LiteLink/) or [GitHub Releases](https://github.com/Pruthiraj2007/LiteLink/releases/latest) (all releases include `SHA256SUMS.txt`).
 
 | Platform | Package / Installer | Native Integrations |
 | :--- | :--- | :--- |
-| **Windows (x64)** | Inno Setup 6 GUI Wizard (`LiteLink-v0.4.0-Windows-x64-Setup.exe`), Interactive PowerShell Wizard (`install.ps1`), Portable `.zip` | System tray, native Windows Toasts, Bluetooth (`bthprops.cpl`), global media keys (`user32.dll`), single-instance mutex, Registry autostart |
-| **Linux (x64)** | Debian/Ubuntu `.deb` (`litelink_0.4.0_amd64.deb`), Interactive Setup Wizard (`install.sh`), `.tar.gz`, systemd user service | `notify-send`, `bluetoothctl`, `playerctl` / `pactl` / `amixer`, XDG autostart, desktop entry, PID lock single-instance |
-| **Android (8.0+)** | Native Kotlin + Jetpack Compose APK (`LiteLink-debug.apk`) | Offline ZXing QR scanner, `WifiManager.MulticastLock`, active Wi-Fi subnet scan, `NotificationListenerService`, Share Sheet streaming, Foreground sync |
+| **Windows (x64)** | Inno Setup 6 GUI Wizard (`LiteLink-v0.5.0-Windows-x64-Setup.exe`), Portable `.zip` (`LiteLink-v0.5.0-Windows-x64-Portable.zip`), Interactive PowerShell Wizard (`install.ps1`) | System tray, native Windows Toasts, Bluetooth (`bthprops.cpl`), global media keys (`user32.dll`), single-instance mutex, Registry autostart |
+| **Linux (x64)** | Universal Setup Wizard (`LiteLink-v0.5.0-Linux-x64-Setup.run`), Debian/Ubuntu `.deb` (`litelink_0.5.0_amd64.deb`), Portable `.tar.gz` (`LiteLink-v0.5.0-Linux-x64.tar.gz`), systemd user service | `notify-send`, `bluetoothctl`, `playerctl` / `pactl` / `amixer`, XDG autostart, desktop entry, flock single-instance. **Arch / Omarchy & Wayland:** use `Setup.run` or `.tar.gz`. |
+| **Android (8.0+)** | Native Kotlin + Jetpack Compose signed APKs: `LiteLink-Android-arm64-v8a.apk` (recommended) & `LiteLink-Android-Universal.apk` | Offline ZXing QR scanner, `WifiManager.MulticastLock`, active Wi-Fi subnet scan, `NotificationListenerService`, Share Sheet streaming, Foreground sync |
+
+> [!NOTE]
+> **Android sideloading (Google Play Protect):** Because LiteLink APKs are downloaded directly from GitHub Releases, Play Protect may show an *"Unsafe app blocked"* warning for newly signed APKs. Verify the hash with `SHA256SUMS.txt`, then tap **More details → Install anyway** (or run `adb install LiteLink-Android-arm64-v8a.apk`).
 
 ---
 
@@ -82,6 +86,7 @@ LiteLink **v0.4.0** ships first-class **Windows**, **Linux**, and **Android** bu
 - **📁 64 KB Streaming File Transfers:** Drag & drop onto the PC window, auto-sync via watched **`Outbox/`** folder, or send from Android's **Share Sheet** — with **live upload & download progress bars** (`%` + `X MB / Y MB`) on **both** devices.
 - **🎵 PC Media Remote:** Control **Spotify, YouTube, Chrome, VLC, and system volume** straight from your phone (`Prev`, `Play/Pause`, `Next`, `Vol-`, `Mute`, `Vol+`).
 - **📣 Ring Phone & Ring PC:** Find either device instantly with an audible alert chime and visual toast.
+- **🔄 SHA-256 Verified Updater:** In-app update check with GitHub Releases integration and SHA-256 integrity verification.
 - **🔒 Single-Instance & System Tray:** Minimizes cleanly to the tray; relaunching focuses the existing window instead of spawning duplicates.
 
 ---
@@ -129,22 +134,31 @@ cargo test --workspace
 cargo build --release -p litelink-desktop
 ```
 
-### Linux (Debian / Ubuntu / Fedora / Arch)
+### Linux (Debian / Ubuntu / Fedora / Arch / Omarchy)
 
 ```bash
-# Install build dependencies (Debian/Ubuntu)
+# Universal prebuilt installer (recommended for Arch / Omarchy / Wayland / any distro)
+chmod +x LiteLink-v0.5.0-Linux-x64-Setup.run
+./LiteLink-v0.5.0-Linux-x64-Setup.run
+
+# Or install build dependencies (Debian/Ubuntu) and build from source
 sudo apt install -y build-essential pkg-config libgtk-3-dev libxcb-render0-dev \
   libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev \
   libssl-dev libdbus-1-dev libayatana-appindicator3-dev libnotify-bin
 
-# Build & run interactive Setup Wizard
 cargo build --release -p litelink-desktop
 chmod +x packaging/linux/install.sh packaging/linux/build-deb.sh
 ./packaging/linux/install.sh
 
 # Or build a .deb package
-./packaging/linux/build-deb.sh 0.4.0 dist
-sudo dpkg -i dist/litelink_0.4.0_amd64.deb
+./packaging/linux/build-deb.sh 0.5.0 dist
+sudo dpkg -i dist/litelink_0.5.0_amd64.deb
+```
+
+### Verify Checksums
+
+```bash
+sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
 
 ### Headless Server Mode (lowest RAM: `~2 MB` private)
@@ -156,7 +170,7 @@ cargo build --release -p litelink-desktop --no-default-features
 
 ### Android Companion App
 
-Open `android/` in **Android Studio**, or download the prebuilt APK from [GitHub Releases](https://github.com/Pruthiraj2007/LiteLink/releases/latest). On **Windows**, switch your Wi-Fi network profile from **Public → Private** for best LAN discovery.
+Open `android/` in **Android Studio**, or download `LiteLink-Android-arm64-v8a.apk` / `LiteLink-Android-Universal.apk` from [GitHub Releases](https://github.com/Pruthiraj2007/LiteLink/releases/latest). On **Windows**, switch your Wi-Fi network profile from **Public → Private** for best LAN discovery.
 
 ---
 
@@ -172,12 +186,14 @@ LiteLink enforces **per-device 192-bit tokens** (constant-time verified), **rota
 LiteLink/
 ├── .github/workflows/
 │   ├── android-apk.yml          # Automated Kotlin APK builder
-│   └── desktop-release.yml      # Multi-OS Windows & Linux installer builder
+│   ├── desktop-release.yml      # Multi-OS Windows & Linux installer builder
+│   └── pages.yml                # GitHub Pages landing site deployer
 ├── assets/
 │   ├── logo.svg                 # Vector brand mark (Warm Cobalt + Amber)
 │   ├── banner.svg               # README hero banner
 │   ├── logo-256.png / logo-512.png
 │   └── icon.ico                 # Multi-size Windows icon (16..256px)
+├── site/                        # Zero-dependency GitHub Pages download site
 ├── crates/
 │   ├── litelink-core/           # Shared protocol, config, security & sanitizer
 │   └── litelink-desktop/        # Cross-platform Rust desktop app (Windows + Linux)
