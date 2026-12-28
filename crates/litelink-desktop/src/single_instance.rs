@@ -3,11 +3,78 @@
 //! conflict over port 47890 and mismatch QR pairing tokens.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 static SHOW_REQUESTED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(feature = "gui")]
+static EGUI_CTX: OnceLock<Mutex<Option<eframe::egui::Context>>> = OnceLock::new();
+
+#[cfg(feature = "gui")]
+pub fn register_egui_context(ctx: eframe::egui::Context) {
+    let cell = EGUI_CTX.get_or_init(|| Mutex::new(None));
+    *cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+}
+
+#[cfg(feature = "gui")]
+pub fn wake_egui() {
+    if let Some(cell) = EGUI_CTX.get() {
+        if let Some(ctx) = cell.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+#[cfg(not(feature = "gui"))]
+pub fn wake_egui() {}
+
+#[cfg(feature = "gui")]
+fn restore_egui_viewport() {
+    if let Some(cell) = EGUI_CTX.get() {
+        if let Some(ctx) = cell.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+            ctx.request_repaint();
+        }
+    }
+}
+
+#[cfg(not(feature = "gui"))]
+fn restore_egui_viewport() {}
+
+#[cfg(all(target_os = "windows", feature = "gui"))]
+fn restore_win32_window() {
+    use std::ffi::c_void;
+
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> *mut c_void;
+        fn ShowWindow(hwnd: *mut c_void, n_cmd_show: i32) -> i32;
+        fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+    }
+
+    let title: Vec<u16> = "LiteLink\0".encode_utf16().collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if !hwnd.is_null() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(not(all(target_os = "windows", feature = "gui")))]
+fn restore_win32_window() {}
+
 pub fn request_show() {
     SHOW_REQUESTED.store(true, Ordering::Relaxed);
+    restore_egui_viewport();
+    restore_win32_window();
 }
 
 pub fn take_show_request() -> bool {

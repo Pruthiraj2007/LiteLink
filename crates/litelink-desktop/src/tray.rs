@@ -88,12 +88,14 @@ impl TrayHandle {
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             if event.id == open_id {
                 sig_menu.show_window.store(true, Ordering::Relaxed);
+                crate::single_instance::request_show();
             } else if event.id == clip_id {
                 let _ = action_tx.try_send(TrayAction::ToggleClipboard);
             } else if event.id == folder_id {
                 let _ = action_tx.try_send(TrayAction::OpenSyncFolder);
             } else if event.id == quit_id {
                 sig_menu.quit_app.store(true, Ordering::Relaxed);
+                crate::single_instance::wake_egui();
             }
         }));
 
@@ -108,6 +110,7 @@ impl TrayHandle {
             } = event
             {
                 sig_click.show_window.store(true, Ordering::Relaxed);
+                crate::single_instance::request_show();
             }
         }));
 

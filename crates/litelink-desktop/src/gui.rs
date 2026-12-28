@@ -148,6 +148,7 @@ impl LiteLinkApp {
         let is_dark = cfg.theme_mode != "light";
         let pal = if is_dark { Palette::dark() } else { Palette::light() };
         apply_theme(&cc.egui_ctx, pal);
+        crate::single_instance::register_egui_context(cc.egui_ctx.clone());
 
         let mut app = Self {
             state,
@@ -321,7 +322,7 @@ impl eframe::App for LiteLinkApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         pump_tray_events();
         self.handle_tray_and_close(ctx);
-        ctx.request_repaint_after(Duration::from_millis(if self.window_hidden { 1500 } else { 250 }));
+        ctx.request_repaint_after(Duration::from_millis(if self.window_hidden { 500 } else { 250 }));
         if self.window_hidden {
             return;
         }
