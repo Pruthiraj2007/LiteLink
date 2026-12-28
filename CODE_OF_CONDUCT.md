@@ -1,4 +1,18 @@
+<div align="center">
+
+<img src="assets/logo.svg" alt="LiteLink Logo" width="84" height="84" />
+
 # Contributor Covenant Code of Conduct
+
+**Open • Welcoming • Respectful • Harassment-Free**
+
+[![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg?style=for-the-badge)](https://www.contributor-covenant.org/version/2/1/code_of_conduct/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-E07A2B?style=for-the-badge)](LICENSE)
+[![Contact](https://img.shields.io/badge/Report%20Issue-pruthirajlenka.rion%40gmail.com-D14836?style=for-the-badge&logo=gmail&logoColor=white)](mailto:pruthirajlenka.rion@gmail.com)
+
+</div>
+
+---
 
 ## Our Pledge
 
@@ -49,3 +63,15 @@ Report abusive, harassing, or otherwise unacceptable behavior to the upstream pr
 ## Attribution
 
 Adapted from the [Contributor Covenant](https://www.contributor-covenant.org), version 2.1.
+
+---
+
+<div align="center">
+  <p><strong>Built by <a href="https://github.com/Pruthiraj2007">Pruthiraj Lenka</a></strong></p>
+  <p>
+    <a href="README.md">README</a> •
+    <a href="CONTRIBUTING.md">Contributing</a> •
+    <a href="SECURITY.md">Security Policy</a> •
+    <a href="LICENSE">MIT License</a>
+  </p>
+</div>

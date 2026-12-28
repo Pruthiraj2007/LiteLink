@@ -1,4 +1,19 @@
+<div align="center">
+
+<img src="assets/logo.svg" alt="LiteLink Logo" width="84" height="84" />
+
 # Contributing to LiteLink
+
+**Low-RAM • Cross-Platform • Clean Commits • Zero Bloat**
+
+[![PRs Welcome](https://img.shields.io/badge/PRs-Welcome-brightgreen?style=for-the-badge&logo=github)](https://github.com/Pruthiraj2007/LiteLink/pulls)
+[![Issues](https://img.shields.io/github/issues/Pruthiraj2007/LiteLink?style=for-the-badge&color=1D56C9&logo=github)](https://github.com/Pruthiraj2007/LiteLink/issues)
+[![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-FE5196?style=for-the-badge&logo=conventionalcommits&logoColor=white)](https://www.conventionalcommits.org/)
+[![Code of Conduct](https://img.shields.io/badge/Code%20of%20Conduct-2.1-4baaaa?style=for-the-badge)](CODE_OF_CONDUCT.md)
+
+</div>
+
+---
 
 Thank you for helping improve **LiteLink** by **[Pruthiraj Lenka](https://github.com/Pruthiraj2007)**.
 

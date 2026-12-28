@@ -35,6 +35,9 @@ Built by **[Pruthiraj Lenka](https://github.com/Pruthiraj2007)** with **Rust**, 
 [![Stars](https://img.shields.io/github/stars/Pruthiraj2007/LiteLink?style=for-the-badge&color=FFD700&logo=star)](https://github.com/Pruthiraj2007/LiteLink/stargazers)
 [![Forks](https://img.shields.io/github/forks/Pruthiraj2007/LiteLink?style=for-the-badge&color=E91E63&logo=git)](https://github.com/Pruthiraj2007/LiteLink/network/members)
 [![Last Commit](https://img.shields.io/github/last-commit/Pruthiraj2007/LiteLink?style=for-the-badge&color=1D56C9&logo=git)](https://github.com/Pruthiraj2007/LiteLink/commits/main)
+[![Code of Conduct](https://img.shields.io/badge/Code%20of%20Conduct-2.1-4baaaa?style=for-the-badge)](CODE_OF_CONDUCT.md)
+[![Contributing](https://img.shields.io/badge/PRs-Welcome-brightgreen?style=for-the-badge&logo=github)](CONTRIBUTING.md)
+[![Security Policy](https://img.shields.io/badge/Security-Policy-D14836?style=for-the-badge&logo=shield&logoColor=white)](SECURITY.md)
 
 <br />
 
