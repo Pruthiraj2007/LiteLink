@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::DEFAULT_PORT;
 
 fn default_theme_mode() -> String {
-    "dark".to_string()
+    "light".to_string()
 }
 
 /// A persistently paired device in the LiteLink ecosystem (no re-pairing needed).

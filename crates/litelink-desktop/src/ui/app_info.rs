@@ -11,6 +11,24 @@ pub struct ChangelogEntry {
 
 pub const CHANGELOG: &[ChangelogEntry] = &[
     ChangelogEntry {
+        version: "Unreleased",
+        date: "2026-12",
+        highlights: &[
+            "Adopted Soft-Depth / Airy Bento UI across Desktop and Android with exact DESIGN.md Light & Dark tokens, 104px airy nav rail, rounded-full pill controls, ambient Light shadows, and quick Sun/Moon theme toggle.",
+            "Live PC media sync: Desktop now broadcasts active track title, artist, source app, and play/pause state (native Windows SMTC & Linux playerctl) straight to Android's player card.",
+            "Improved Android remote volume control reliability with main-thread dispatch, OEM step-scale handling (15 vs 100/150 steps), adjust/set fallback, mute-state detection, and live diagnostics.",
+        ],
+    },
+    ChangelogEntry {
+        version: "1.0.8",
+        date: "2026-12",
+        highlights: &[
+            "Non-blocking Windows & Linux firewall detection with 1-click Fix Firewall (Admin / pkexec) button.",
+            "Detects Public Wi-Fi profiles on Windows and offers switching home Wi-Fi to Private.",
+            "Installer firewall profile choice (Private, Any, or None) in LiteLink.iss and install.ps1.",
+        ],
+    },
+    ChangelogEntry {
         version: "1.0.6",
         date: "2026-12",
         highlights: &[
@@ -126,10 +144,6 @@ impl FirewallStatus {
             Self::WindowsOk { .. } | Self::WindowsNeedsFix { .. } => "Windows Defender Firewall",
             Self::NoneOrInactive => "None detected",
         }
-    }
-
-    pub fn is_windows(&self) -> bool {
-        matches!(self, Self::WindowsOk { .. } | Self::WindowsNeedsFix { .. })
     }
 }
 

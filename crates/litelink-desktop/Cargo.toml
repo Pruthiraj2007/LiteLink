@@ -29,6 +29,7 @@ tray-icon = { version = "0.19", default-features = false, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 winrt-notification = "0.5"
+windows = { version = "0.58", features = ["Foundation", "Media_Control", "Win32_System_WinRT"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }

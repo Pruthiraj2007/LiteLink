@@ -88,6 +88,32 @@ fn main() -> Result<()> {
         }
     });
 
+    // Zero-overhead PC media session broadcaster (only polls while a phone is connected).
+    let media_state = state.clone();
+    rt.spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(3));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            if !media_state.has_connected_clients() {
+                continue;
+            }
+            let info = tokio::task::spawn_blocking(media::read_pc_media_info)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if let Some(updated) = media_state.set_pc_media_if_changed(info) {
+                media_state.broadcast(litelink_core::protocol::ServerMessage::PcMediaUpdate {
+                    title: updated.title,
+                    artist: updated.artist,
+                    app: updated.app,
+                    playing: updated.playing,
+                });
+            }
+        }
+    });
+
     #[cfg(feature = "gui")]
     if !force_headless {
         let tray = tray::TrayHandle::init(state.clone());

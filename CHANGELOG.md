@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [Unreleased]
+
+### Changed
+- **Soft-Depth / Airy Bento UI (Desktop & Android):** Updated Light (`Daylight`) and Dark (`Midnight`) palettes to exact Stitch `DESIGN.md` / `Bento Variant 1` tokens, switched default theme for fresh installs to Light (`#F3F3FD` canvas, `#FFFFFF` cards & rail, `#C3C6D6` hairline edges, `#003FA3` / `#1D56C9` Cobalt accents, `#974900` / `#FFDBC7` warm Amber telemetry), added soft ambient Light-mode card shadows, rounded-full pill controls, compact `104px` icon-over-label desktop navigation rail, and a 1-tap Sun/Moon theme toggle on both platforms.
+
+### Added
+- **PC Now-Playing Metadata Sync (`ServerMessage::PcMediaUpdate`):** Desktop now reads the active media session natively (Windows `GlobalSystemMediaTransportControlsSessionManager` via cached `windows 0.58` crate — zero PowerShell spawns; Linux `playerctl`) only while a phone is connected and pushes track title, artist, source app (e.g., `Spotify`, `YMusic`, `Chrome`, `VLC`), and live play/pause state to the Android player card.
+
+### Fixed
+- **Android Remote Volume Control (`LiteLinkService.kt`):** Dispatched media/volume actions on the main looper, scaled volume steps for OEMs with >30 steps (e.g., 150-step scales on vivo/Xiaomi/Samsung), checked `isVolumeFixed` and `isStreamMute`, added automatic `adjustStreamVolume` ↔ `setStreamVolume` verification fallback for background calls, and logged volume outcomes to Recent Activity.
+
+---
+
+## [v1.0.8] - 2026-12-29
+
+### Added
+- **Windows & Linux Firewall Helper:** Non-blocking background firewall check detecting active `Public` vs `Private` Wi-Fi profiles and missing `TCP 47890` / `UDP 47891` rules, with a 1-click **Fix Firewall (Admin)** UAC prompt on Windows (optional switch to `Private`) and `pkexec` **Allow Ports** + copyable command fallback on Linux.
+- **Installer Firewall Profile Choice:** Added `firewall_private`, `firewall_any`, and `firewall_none` options in `packaging/windows/LiteLink.iss` and active `Public` profile warnings in `packaging/windows/install.ps1`.
+
+---
+
 ## [v1.0.7] - 2026-12-28
 
 ### Added

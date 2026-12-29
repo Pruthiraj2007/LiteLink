@@ -64,7 +64,7 @@ object Prefs {
     fun themeMode(ctx: Context): String {
         val p = prefs(ctx)
         p.getString("theme_mode", null)?.let { return it }
-        return if (p.getBoolean("dark_theme", true)) "dark" else "light"
+        return if (p.getBoolean("dark_theme", false)) "dark" else "light"
     }
 
     fun setThemeMode(ctx: Context, mode: String) {

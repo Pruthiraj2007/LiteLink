@@ -105,7 +105,14 @@ pub enum ServerMessage {
     },
     RingPhone,
     MediaCommand {
-        action: String, // "play_pause" | "next" | "prev" | "vol_up" | "vol_down"
+        action: String, // "play_pause" | "next" | "prev" | "vol_up" | "vol_down" | "mute"
+    },
+    PcMediaUpdate {
+        title: String,
+        artist: String,
+        #[serde(default)]
+        app: String,
+        playing: bool,
     },
     RequestClipboardPush,
     Unpaired,

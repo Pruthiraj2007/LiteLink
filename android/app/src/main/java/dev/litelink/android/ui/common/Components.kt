@@ -1,7 +1,9 @@
 package dev.litelink.android.ui.common
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,11 +25,32 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.litelink.android.TransferProgress
+
+/** Soft-Depth / Airy Bento card matching Stitch DESIGN.md (ambient shadow in Light, hairline tonal edge in Dark). */
+@Composable
+fun AiryCard(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 18.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val isLight = cs.background.luminance() > 0.5f
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(cornerRadius),
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
+        border = BorderStroke(1.dp, cs.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isLight) 1.5.dp else 0.dp),
+        content = content
+    )
+}
 
 fun formatBytes(bytes: Long): String {
     if (bytes < 1024) return "$bytes B"

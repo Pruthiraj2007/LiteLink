@@ -9,6 +9,23 @@ data class ChangelogEntry(
 object ChangelogData {
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "Unreleased",
+            title = "Soft-Depth Airy Bento & PC Media Info",
+            highlights = listOf(
+                "Adopted Soft-Depth / Airy Bento theme with exact DESIGN.md Daylight & Midnight tokens, soft card edges, pill actions, and quick Sun/Moon header toggle.",
+                "PC Media Player now shows live track title, artist, source app (Spotify, YMusic, Chrome, VLC), and dynamic Play/Pause state.",
+                "Hardened PC-to-phone volume control on main thread with OEM step scaling (15 vs 150 steps), adjust/set fallback, and mute-state detection."
+            )
+        ),
+        ChangelogEntry(
+            version = "1.0.8",
+            title = "Windows & Linux Firewall Helper",
+            highlights = listOf(
+                "Added non-blocking Public/Private Wi-Fi firewall detection and 1-click Fix Firewall (Admin / pkexec) on Desktop.",
+                "Added firewall profile options during Windows setup."
+            )
+        ),
+        ChangelogEntry(
             version = "1.0.6",
             title = "InkMD Overhaul & Reliability",
             highlights = listOf(

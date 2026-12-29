@@ -16,7 +16,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,25 +28,31 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -55,6 +65,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -141,6 +152,7 @@ class MainActivity : ComponentActivity() {
             val activeTransfer by LiteLinkService.activeTransfer.collectAsState()
             val phoneBattery by LiteLinkService.phoneBattery.collectAsState()
             val pcBattery by LiteLinkService.pcBattery.collectAsState()
+            val pcMedia by LiteLinkService.pcMedia.collectAsState()
             val clipboardHistory by LiteLinkService.clipboardHistory.collectAsState()
             val mirroredNotifs by LiteLinkService.mirroredNotifs.collectAsState()
             val pendingCode by LiteLinkService.pendingPairCode.collectAsState()
@@ -333,6 +345,7 @@ class MainActivity : ComponentActivity() {
                 val cs = MaterialTheme.colorScheme
                 val successColor = if (darkTheme) LiteLinkColors.SuccessDark else LiteLinkColors.SuccessLight
                 val successBg = if (darkTheme) LiteLinkColors.SuccessContainerDark else LiteLinkColors.SuccessContainerLight
+                val successOnBg = if (darkTheme) LiteLinkColors.OnSuccessContainerDark else LiteLinkColors.OnSuccessContainerLight
 
                 Scaffold(
                     containerColor = cs.background,
@@ -342,15 +355,21 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .statusBarsPadding()
-                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                LiteLinkLogo(size = 36.dp)
+                                LiteLinkLogo(size = 36.dp, cornerRadius = 10.dp)
                                 Spacer(Modifier.width(10.dp))
                                 Column {
-                                    Text(AppInfo.APP_NAME, color = cs.onBackground, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        AppInfo.APP_NAME,
+                                        color = cs.onBackground,
+                                        fontSize = 22.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        lineHeight = 24.sp
+                                    )
                                     Text(
                                         if (connected) "Synced live" else AppInfo.TAGLINE,
                                         color = if (connected) successColor else cs.onSurfaceVariant,
@@ -358,39 +377,106 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = {
-                                    LiteLinkService.start(this@MainActivity)
-                                    NotificationMirrorService.rebindIfNeeded(this@MainActivity)
-                                    LiteLinkService.activeInstance?.checkConnectionNow()
-                                    scope.launch {
-                                        DiscoveryClient.activeSubnetScan(
-                                            this@MainActivity,
-                                            manualPort.toIntOrNull() ?: AppInfo.DEFAULT_PORT
-                                        )
-                                    }
-                                    showMessage(if (connected) "Connection verified — online" else "Refreshing connection…")
-                                }) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = cs.onSurface)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(cs.surfaceContainer)
+                                        .border(1.dp, cs.outlineVariant, CircleShape)
+                                        .clickable {
+                                            val next = if (darkTheme) "light" else "dark"
+                                            themeMode = next
+                                            Prefs.setThemeMode(this@MainActivity, next)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        if (darkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                        contentDescription = if (darkTheme) "Switch to Daylight" else "Switch to Midnight",
+                                        tint = cs.secondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
-                                IconButton(onClick = { showAbout = !showAbout }) {
-                                    Icon(Icons.Rounded.Info, contentDescription = "About LiteLink", tint = cs.onSurface)
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(cs.surfaceContainer)
+                                        .border(1.dp, cs.outlineVariant, CircleShape)
+                                        .clickable {
+                                            LiteLinkService.start(this@MainActivity)
+                                            NotificationMirrorService.rebindIfNeeded(this@MainActivity)
+                                            LiteLinkService.activeInstance?.checkConnectionNow()
+                                            scope.launch {
+                                                DiscoveryClient.activeSubnetScan(
+                                                    this@MainActivity,
+                                                    manualPort.toIntOrNull() ?: AppInfo.DEFAULT_PORT
+                                                )
+                                            }
+                                            showMessage(if (connected) "Connection verified — online" else "Refreshing connection…")
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Refresh,
+                                        contentDescription = "Refresh",
+                                        tint = cs.onSurface,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(cs.surfaceContainer)
+                                        .border(1.dp, cs.outlineVariant, CircleShape)
+                                        .clickable { showAbout = !showAbout },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Info,
+                                        contentDescription = "About LiteLink",
+                                        tint = cs.onSurface,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
                             }
                         }
                     },
                     bottomBar = {
-                        NavigationBar(containerColor = cs.surfaceContainerLow) {
-                            AppTab.entries.forEach { tab ->
-                                NavigationBarItem(
-                                    selected = !showAbout && currentTab == tab,
-                                    onClick = {
-                                        showAbout = false
-                                        currentTab = tab
-                                    },
-                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                    label = { Text(tab.label, fontSize = 11.sp) }
-                                )
+                        Surface(
+                            color = if (darkTheme) cs.surfaceContainerLow else cs.surfaceContainerLowest,
+                            tonalElevation = 0.dp
+                        ) {
+                            Column {
+                                HorizontalDivider(thickness = 1.dp, color = cs.outlineVariant)
+                                NavigationBar(
+                                    containerColor = if (darkTheme) cs.surfaceContainerLow else cs.surfaceContainerLowest,
+                                    tonalElevation = 0.dp
+                                ) {
+                                    AppTab.entries.forEach { tab ->
+                                        NavigationBarItem(
+                                            selected = !showAbout && currentTab == tab,
+                                            onClick = {
+                                                showAbout = false
+                                                currentTab = tab
+                                            },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = cs.onPrimaryContainer,
+                                                selectedTextColor = cs.primary,
+                                                indicatorColor = cs.primaryContainer,
+                                                unselectedIconColor = cs.onSurfaceVariant,
+                                                unselectedTextColor = cs.onSurfaceVariant
+                                            ),
+                                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                            label = { Text(tab.label, fontSize = 11.5.sp, fontWeight = FontWeight.Medium) }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -427,9 +513,13 @@ class MainActivity : ComponentActivity() {
                                     activeTransfer = activeTransfer,
                                     phoneBattery = phoneBattery,
                                     pcBattery = pcBattery,
+                                    pcMedia = pcMedia,
+                                    latestClipboard = clipboardHistory.firstOrNull(),
+                                    mirroredNotifs = mirroredNotifs,
                                     notifGranted = notifGranted,
                                     successColor = successColor,
                                     successBg = successBg,
+                                    successOnBg = successOnBg,
                                     onGoConnect = { currentTab = AppTab.Connect },
                                     onReconnect = {
                                         LiteLinkService.start(this@MainActivity)

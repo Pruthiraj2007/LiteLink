@@ -12,7 +12,7 @@ pub const SPACE_SM: f32 = 8.0;
 pub const SPACE_MD: f32 = 16.0;
 pub const SPACE_LG: f32 = 24.0;
 
-/// Color tokens for LiteLink's 7 studio themes.
+/// Color tokens for LiteLink's 7 studio themes, anchored on the Soft-Depth / Airy Bento palette.
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub is_dark: bool,
@@ -20,20 +20,26 @@ pub struct Palette {
     pub primary_container: Color32,
     pub on_primary_container: Color32,
     pub accent: Color32,
+    pub accent_container: Color32,
+    pub on_accent_container: Color32,
     pub warning_bg: Color32,
     pub warning_fg: Color32,
     pub success: Color32,
     pub success_container: Color32,
+    pub on_success_container: Color32,
     pub error: Color32,
     pub error_container: Color32,
     pub bg_canvas: Color32,
     pub bg_rail: Color32,
     pub bg_card: Color32,
+    pub bg_card_inner: Color32,
     pub bg_card_high: Color32,
+    pub bg_card_highest: Color32,
     pub border: Color32,
     pub text_primary: Color32,
     pub text_muted: Color32,
     pub nav_active_bg: Color32,
+    pub shadow_color: Color32,
 }
 
 impl Palette {
@@ -44,20 +50,26 @@ impl Palette {
             primary_container: Color32::from_rgb(0x1D, 0x56, 0xC9),
             on_primary_container: Color32::WHITE,
             accent: Color32::from_rgb(0xFF, 0xB6, 0x88),
-            warning_bg: Color32::from_rgb(0x4A, 0x29, 0x10),
-            warning_fg: Color32::from_rgb(0xFF, 0xCA, 0x80),
+            accent_container: Color32::from_rgb(0x73, 0x36, 0x00),
+            on_accent_container: Color32::from_rgb(0xFF, 0xED, 0xE4),
+            warning_bg: Color32::from_rgb(0x73, 0x36, 0x00),
+            warning_fg: Color32::from_rgb(0xFF, 0xED, 0xE4),
             success: Color32::from_rgb(0x74, 0xDC, 0x8D),
             success_container: Color32::from_rgb(0x0D, 0x53, 0x24),
+            on_success_container: Color32::from_rgb(0xD7, 0xF5, 0xDF),
             error: Color32::from_rgb(0xFF, 0xB4, 0xAB),
-            error_container: Color32::from_rgb(0x5A, 0x1A, 0x1A),
+            error_container: Color32::from_rgb(0x93, 0x00, 0x0A),
             bg_canvas: Color32::from_rgb(0x11, 0x13, 0x1A),
             bg_rail: Color32::from_rgb(0x19, 0x1B, 0x22),
             bg_card: Color32::from_rgb(0x1D, 0x1F, 0x27),
+            bg_card_inner: Color32::from_rgb(0x28, 0x2A, 0x31),
             bg_card_high: Color32::from_rgb(0x28, 0x2A, 0x31),
-            border: Color32::from_rgb(0x36, 0x39, 0x46),
+            bg_card_highest: Color32::from_rgb(0x33, 0x34, 0x3C),
+            border: Color32::from_rgb(0x43, 0x46, 0x53),
             text_primary: Color32::from_rgb(0xE2, 0xE2, 0xEC),
-            text_muted: Color32::from_rgb(0xA4, 0xA8, 0xB9),
+            text_muted: Color32::from_rgb(0xC3, 0xC6, 0xD6),
             nav_active_bg: Color32::from_rgb(0x21, 0x30, 0x56),
+            shadow_color: Color32::TRANSPARENT,
         }
     }
 
@@ -67,21 +79,27 @@ impl Palette {
             primary: Color32::from_rgb(0x00, 0x3F, 0xA3),
             primary_container: Color32::from_rgb(0x1D, 0x56, 0xC9),
             on_primary_container: Color32::WHITE,
-            accent: Color32::from_rgb(0xB8, 0x56, 0x0E),
-            warning_bg: Color32::from_rgb(0xFF, 0xEB, 0xCC),
-            warning_fg: Color32::from_rgb(0x7A, 0x3B, 0x00),
+            accent: Color32::from_rgb(0x97, 0x49, 0x00),
+            accent_container: Color32::from_rgb(0xFF, 0xDB, 0xC7),
+            on_accent_container: Color32::from_rgb(0x51, 0x24, 0x00),
+            warning_bg: Color32::from_rgb(0xFF, 0xDB, 0xC7),
+            warning_fg: Color32::from_rgb(0x51, 0x24, 0x00),
             success: Color32::from_rgb(0x14, 0x6C, 0x2E),
             success_container: Color32::from_rgb(0xD7, 0xF5, 0xDF),
+            on_success_container: Color32::from_rgb(0x0A, 0x42, 0x1B),
             error: Color32::from_rgb(0xBA, 0x1A, 0x1A),
             error_container: Color32::from_rgb(0xFF, 0xDA, 0xD6),
-            bg_canvas: Color32::from_rgb(0xFA, 0xF8, 0xFF),
-            bg_rail: Color32::from_rgb(0xF3, 0xF3, 0xFD),
+            bg_canvas: Color32::from_rgb(0xF3, 0xF3, 0xFD),
+            bg_rail: Color32::WHITE,
             bg_card: Color32::WHITE,
-            bg_card_high: Color32::from_rgb(0xE7, 0xE7, 0xF1),
-            border: Color32::from_rgb(0xCE, 0xD2, 0xE3),
+            bg_card_inner: Color32::from_rgb(0xF3, 0xF3, 0xFD),
+            bg_card_high: Color32::from_rgb(0xED, 0xED, 0xF7),
+            bg_card_highest: Color32::from_rgb(0xE2, 0xE2, 0xEC),
+            border: Color32::from_rgb(0xC3, 0xC6, 0xD6),
             text_primary: Color32::from_rgb(0x19, 0x1B, 0x22),
-            text_muted: Color32::from_rgb(0x4E, 0x52, 0x63),
+            text_muted: Color32::from_rgb(0x43, 0x46, 0x53),
             nav_active_bg: Color32::from_rgb(0xDF, 0xE7, 0xFD),
+            shadow_color: Color32::from_rgba_unmultiplied(0x19, 0x1B, 0x22, 13),
         }
     }
 
@@ -92,20 +110,26 @@ impl Palette {
             primary_container: Color32::from_rgb(0x25, 0x63, 0xEB),
             on_primary_container: Color32::WHITE,
             accent: Color32::from_rgb(0xFF, 0xB6, 0x88),
+            accent_container: Color32::from_rgb(0x4A, 0x25, 0x00),
+            on_accent_container: Color32::from_rgb(0xFF, 0xED, 0xE4),
             warning_bg: Color32::from_rgb(0x3D, 0x20, 0x0A),
             warning_fg: Color32::from_rgb(0xFF, 0xCA, 0x80),
             success: Color32::from_rgb(0x74, 0xDC, 0x8D),
             success_container: Color32::from_rgb(0x0B, 0x3D, 0x1A),
+            on_success_container: Color32::from_rgb(0xD7, 0xF5, 0xDF),
             error: Color32::from_rgb(0xFF, 0xB4, 0xAB),
             error_container: Color32::from_rgb(0x4A, 0x14, 0x14),
             bg_canvas: Color32::BLACK,
             bg_rail: Color32::from_rgb(0x08, 0x09, 0x0C),
             bg_card: Color32::from_rgb(0x10, 0x12, 0x18),
+            bg_card_inner: Color32::from_rgb(0x19, 0x1C, 0x24),
             bg_card_high: Color32::from_rgb(0x19, 0x1C, 0x24),
+            bg_card_highest: Color32::from_rgb(0x24, 0x28, 0x33),
             border: Color32::from_rgb(0x24, 0x28, 0x33),
             text_primary: Color32::from_rgb(0xEC, 0xEF, 0xF4),
             text_muted: Color32::from_rgb(0xA4, 0xAC, 0xBC),
             nav_active_bg: Color32::from_rgb(0x16, 0x23, 0x3D),
+            shadow_color: Color32::TRANSPARENT,
         }
     }
 
@@ -116,20 +140,26 @@ impl Palette {
             primary_container: Color32::from_rgb(0x02, 0x84, 0xC7),
             on_primary_container: Color32::WHITE,
             accent: Color32::from_rgb(0x5E, 0xEA, 0xD4),
+            accent_container: Color32::from_rgb(0x11, 0x5E, 0x59),
+            on_accent_container: Color32::from_rgb(0xCC, 0xFB, 0xF1),
             warning_bg: Color32::from_rgb(0x3D, 0x29, 0x0E),
             warning_fg: Color32::from_rgb(0xFD, 0xE6, 0x8A),
             success: Color32::from_rgb(0x6E, 0xE7, 0xB7),
             success_container: Color32::from_rgb(0x0C, 0x4A, 0x3D),
+            on_success_container: Color32::from_rgb(0xCC, 0xFB, 0xF1),
             error: Color32::from_rgb(0xFF, 0xB4, 0xAB),
             error_container: Color32::from_rgb(0x5A, 0x1A, 0x1A),
             bg_canvas: Color32::from_rgb(0x07, 0x16, 0x22),
             bg_rail: Color32::from_rgb(0x0B, 0x20, 0x30),
             bg_card: Color32::from_rgb(0x0F, 0x29, 0x3D),
+            bg_card_inner: Color32::from_rgb(0x16, 0x35, 0x4E),
             bg_card_high: Color32::from_rgb(0x16, 0x35, 0x4E),
+            bg_card_highest: Color32::from_rgb(0x1F, 0x42, 0x5E),
             border: Color32::from_rgb(0x1F, 0x42, 0x5E),
             text_primary: Color32::from_rgb(0xE0, 0xF2, 0xFE),
             text_muted: Color32::from_rgb(0x9A, 0xC0, 0xD9),
             nav_active_bg: Color32::from_rgb(0x12, 0x38, 0x56),
+            shadow_color: Color32::TRANSPARENT,
         }
     }
 
@@ -140,20 +170,26 @@ impl Palette {
             primary_container: Color32::from_rgb(0x5E, 0x81, 0xAC),
             on_primary_container: Color32::WHITE,
             accent: Color32::from_rgb(0xEB, 0xCB, 0x8B),
+            accent_container: Color32::from_rgb(0x4C, 0x56, 0x6A),
+            on_accent_container: Color32::from_rgb(0xEC, 0xEF, 0xF4),
             warning_bg: Color32::from_rgb(0x45, 0x38, 0x22),
             warning_fg: Color32::from_rgb(0xEB, 0xCB, 0x8B),
             success: Color32::from_rgb(0xA3, 0xBE, 0x8C),
             success_container: Color32::from_rgb(0x2F, 0x3D, 0x2B),
+            on_success_container: Color32::from_rgb(0xEC, 0xEF, 0xF4),
             error: Color32::from_rgb(0xBF, 0x61, 0x6A),
             error_container: Color32::from_rgb(0x4C, 0x24, 0x28),
             bg_canvas: Color32::from_rgb(0x2E, 0x34, 0x40),
             bg_rail: Color32::from_rgb(0x33, 0x39, 0x47),
             bg_card: Color32::from_rgb(0x3B, 0x42, 0x52),
+            bg_card_inner: Color32::from_rgb(0x43, 0x4C, 0x5E),
             bg_card_high: Color32::from_rgb(0x43, 0x4C, 0x5E),
+            bg_card_highest: Color32::from_rgb(0x4C, 0x56, 0x6A),
             border: Color32::from_rgb(0x4C, 0x56, 0x6A),
             text_primary: Color32::from_rgb(0xEC, 0xEF, 0xF4),
             text_muted: Color32::from_rgb(0xC8, 0xD0, 0xDE),
             nav_active_bg: Color32::from_rgb(0x43, 0x52, 0x6B),
+            shadow_color: Color32::TRANSPARENT,
         }
     }
 
@@ -164,20 +200,26 @@ impl Palette {
             primary_container: Color32::from_rgb(0x05, 0x96, 0x69),
             on_primary_container: Color32::WHITE,
             accent: Color32::from_rgb(0xFC, 0xD3, 0x4D),
+            accent_container: Color32::from_rgb(0x16, 0x4E, 0x3B),
+            on_accent_container: Color32::from_rgb(0xD1, 0xFA, 0xE5),
             warning_bg: Color32::from_rgb(0x42, 0x30, 0x0C),
             warning_fg: Color32::from_rgb(0xFC, 0xD3, 0x4D),
             success: Color32::from_rgb(0x6E, 0xE7, 0xB7),
             success_container: Color32::from_rgb(0x0D, 0x45, 0x32),
+            on_success_container: Color32::from_rgb(0xD1, 0xFA, 0xE5),
             error: Color32::from_rgb(0xFF, 0xB4, 0xAB),
             error_container: Color32::from_rgb(0x5A, 0x1A, 0x1A),
             bg_canvas: Color32::from_rgb(0x09, 0x1A, 0x14),
             bg_rail: Color32::from_rgb(0x0E, 0x24, 0x1C),
             bg_card: Color32::from_rgb(0x12, 0x2C, 0x22),
+            bg_card_inner: Color32::from_rgb(0x19, 0x39, 0x2D),
             bg_card_high: Color32::from_rgb(0x19, 0x39, 0x2D),
+            bg_card_highest: Color32::from_rgb(0x1E, 0x4A, 0x3A),
             border: Color32::from_rgb(0x1E, 0x4A, 0x3A),
             text_primary: Color32::from_rgb(0xEC, 0xFD, 0xF5),
             text_muted: Color32::from_rgb(0x9A, 0xC9, 0xB7),
             nav_active_bg: Color32::from_rgb(0x14, 0x43, 0x33),
+            shadow_color: Color32::TRANSPARENT,
         }
     }
 
@@ -188,20 +230,26 @@ impl Palette {
             primary_container: Color32::from_rgb(0xEA, 0x58, 0x0C),
             on_primary_container: Color32::WHITE,
             accent: Color32::from_rgb(0xFD, 0xA4, 0xAF),
+            accent_container: Color32::from_rgb(0x5C, 0x28, 0x19),
+            on_accent_container: Color32::from_rgb(0xFF, 0xED, 0xD5),
             warning_bg: Color32::from_rgb(0x4D, 0x26, 0x10),
             warning_fg: Color32::from_rgb(0xFD, 0xBA, 0x74),
             success: Color32::from_rgb(0x74, 0xDC, 0x8D),
             success_container: Color32::from_rgb(0x12, 0x46, 0x23),
+            on_success_container: Color32::from_rgb(0xD7, 0xF5, 0xDF),
             error: Color32::from_rgb(0xFF, 0xB4, 0xAB),
             error_container: Color32::from_rgb(0x5A, 0x1A, 0x1A),
             bg_canvas: Color32::from_rgb(0x1B, 0x12, 0x10),
             bg_rail: Color32::from_rgb(0x24, 0x18, 0x15),
             bg_card: Color32::from_rgb(0x2D, 0x1E, 0x1A),
+            bg_card_inner: Color32::from_rgb(0x3A, 0x27, 0x22),
             bg_card_high: Color32::from_rgb(0x3A, 0x27, 0x22),
+            bg_card_highest: Color32::from_rgb(0x4A, 0x31, 0x2A),
             border: Color32::from_rgb(0x4A, 0x31, 0x2A),
             text_primary: Color32::from_rgb(0xFF, 0xF1, 0xE6),
             text_muted: Color32::from_rgb(0xD9, 0xB8, 0xAA),
             nav_active_bg: Color32::from_rgb(0x4A, 0x26, 0x18),
+            shadow_color: Color32::TRANSPARENT,
         }
     }
 
@@ -220,15 +268,15 @@ impl Palette {
 
 pub const THEME_OPTIONS: &[(&str, &str, Color32, Color32)] = &[
     (
-        "dark",
-        "Midnight",
-        Color32::from_rgb(0x11, 0x13, 0x1A),
+        "light",
+        "Daylight",
+        Color32::from_rgb(0xF3, 0xF3, 0xFD),
         Color32::from_rgb(0x1D, 0x56, 0xC9),
     ),
     (
-        "light",
-        "Daylight",
-        Color32::from_rgb(0xFA, 0xF8, 0xFF),
+        "dark",
+        "Midnight",
+        Color32::from_rgb(0x11, 0x13, 0x1A),
         Color32::from_rgb(0x1D, 0x56, 0xC9),
     ),
     (
@@ -322,13 +370,34 @@ pub fn squircle_card(fill: Color32, stroke: Color32, radius: f32) -> Frame {
         .inner_margin(Margin::same(SPACE_MD))
 }
 
+/// Soft-Depth / Airy Bento card matching Stitch DESIGN.md (ambient shadow in Light,
+/// crisp tonal layering with hairline edge in Dark).
+pub fn soft_card(pal: Palette, fill: Color32, stroke: Color32, radius: f32) -> Frame {
+    let shadow = if pal.is_dark {
+        egui::epaint::Shadow::NONE
+    } else {
+        egui::epaint::Shadow {
+            offset: Vec2::new(0.0, 4.0),
+            blur: 18.0,
+            spread: -2.0,
+            color: pal.shadow_color,
+        }
+    };
+    Frame::none()
+        .fill(fill)
+        .rounding(Rounding::same(radius))
+        .stroke(Stroke::new(1.0_f32, stroke))
+        .shadow(shadow)
+        .inner_margin(Margin::same(20.0))
+}
+
 pub fn status_pill(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
     Frame::none()
         .fill(bg)
         .rounding(Rounding::same(99.0))
-        .inner_margin(Margin::symmetric(10.0, 3.0))
+        .inner_margin(Margin::symmetric(10.0, 4.0))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).strong().color(fg));
+            ui.label(RichText::new(text).size(11.5).strong().color(fg));
         });
 }
 
@@ -341,18 +410,18 @@ pub fn primary_btn(ui: &mut egui::Ui, pal: Palette, label: &str) -> egui::Respon
                 .size(13.0),
         )
         .fill(pal.primary_container)
-        .rounding(Rounding::same(10.0))
-        .min_size(Vec2::new(0.0, 34.0)),
+        .rounding(Rounding::same(99.0))
+        .min_size(Vec2::new(0.0, 36.0)),
     )
 }
 
 pub fn secondary_btn(ui: &mut egui::Ui, pal: Palette, label: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(RichText::new(label).color(pal.text_primary).size(12.5))
+        egui::Button::new(RichText::new(label).color(pal.text_primary).size(12.5).strong())
             .fill(pal.bg_card_high)
             .stroke(Stroke::new(1.0_f32, pal.border))
-            .rounding(Rounding::same(10.0))
-            .min_size(Vec2::new(0.0, 32.0)),
+            .rounding(Rounding::same(99.0))
+            .min_size(Vec2::new(0.0, 34.0)),
     )
 }
 
@@ -361,9 +430,58 @@ pub fn danger_btn(ui: &mut egui::Ui, pal: Palette, label: &str) -> egui::Respons
         egui::Button::new(RichText::new(label).color(pal.error).strong().size(12.5))
             .fill(pal.error_container)
             .stroke(Stroke::new(1.0_f32, pal.error))
-            .rounding(Rounding::same(10.0))
-            .min_size(Vec2::new(0.0, 32.0)),
+            .rounding(Rounding::same(99.0))
+            .min_size(Vec2::new(0.0, 34.0)),
     )
+}
+
+/// Circular Sun/Moon toggle at the bottom of the airy left rail.
+pub fn draw_theme_toggle_circle(ui: &mut egui::Ui, pal: Palette) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::click());
+    let fill = if resp.hovered() {
+        pal.nav_active_bg
+    } else {
+        pal.bg_card_high
+    };
+    let p = ui.painter();
+    p.circle_filled(rect.center(), 21.0, fill);
+    p.circle_stroke(rect.center(), 21.0, Stroke::new(1.0_f32, pal.border));
+    let c = rect.center();
+    let fg = pal.accent;
+    if pal.is_dark {
+        // Sun icon to switch to Daylight (Light)
+        p.circle_stroke(c, 5.0, Stroke::new(1.8_f32, fg));
+        for i in 0..8 {
+            let a = (i as f32) * std::f32::consts::FRAC_PI_4;
+            let inner = pos2(c.x + a.cos() * 7.6, c.y + a.sin() * 7.6);
+            let outer = pos2(c.x + a.cos() * 10.2, c.y + a.sin() * 10.2);
+            p.line_segment([inner, outer], Stroke::new(1.6_f32, fg));
+        }
+    } else {
+        // Crescent moon icon to switch to Midnight (Dark)
+        p.circle_filled(c, 7.5, fg);
+        p.circle_filled(pos2(c.x + 3.2, c.y - 2.6), 6.5, fill);
+    }
+    resp.on_hover_text(if pal.is_dark {
+        "Switch to Daylight (Light)"
+    } else {
+        "Switch to Midnight (Dark)"
+    })
+}
+
+/// Soft music note badge inside the media playback bento card.
+pub fn draw_music_badge(ui: &mut egui::Ui, pal: Palette, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, Rounding::same(12.0), pal.accent_container);
+    let c = rect.center();
+    let fg = pal.on_accent_container;
+    let s = Stroke::new(2.0_f32, fg);
+    p.line_segment([pos2(c.x - 4.0, c.y + 6.0), pos2(c.x - 4.0, c.y - 7.0)], s);
+    p.line_segment([pos2(c.x + 7.0, c.y + 4.0), pos2(c.x + 7.0, c.y - 9.0)], s);
+    p.line_segment([pos2(c.x - 4.0, c.y - 7.0), pos2(c.x + 7.0, c.y - 9.0)], s);
+    p.circle_filled(pos2(c.x - 6.8, c.y + 6.5), 3.4, fg);
+    p.circle_filled(pos2(c.x + 4.2, c.y + 4.5), 3.4, fg);
 }
 
 /// Visual theme swatch grid shared by Onboarding and Settings > Appearance.
@@ -563,62 +681,6 @@ pub fn draw_nav_icon(ui: &mut egui::Ui, tab: NavTab, color: Color32) {
             p.line_segment([pos2(c.x, c.y - 0.5), pos2(c.x, c.y + 3.5)], s);
         }
     }
-}
-
-pub fn icon_btn_refresh(ui: &mut egui::Ui, pal: Palette, spinning: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
-    let fill = if resp.hovered() {
-        pal.nav_active_bg
-    } else {
-        pal.bg_card_high
-    };
-    let fg = if spinning { pal.primary } else { pal.text_primary };
-    let p = ui.painter();
-    p.rect_filled(rect, Rounding::same(8.0), fill);
-    p.rect_stroke(rect, Rounding::same(8.0), Stroke::new(1.0_f32, pal.border));
-
-    let c = rect.center();
-    let r = 6.5_f32;
-    let angle_offset = if spinning {
-        (ui.ctx().input(|i| i.time) * 5.0) as f32
-    } else {
-        0.0
-    };
-    let mut pts = Vec::with_capacity(14);
-    for i in 0..14 {
-        let a = angle_offset + (i as f32 / 14.0) * std::f32::consts::TAU * 0.78;
-        pts.push(pos2(c.x + a.cos() * r, c.y + a.sin() * r));
-    }
-    p.add(egui::Shape::line(pts, Stroke::new(1.7_f32, fg)));
-    if let Some(&tip) = [angle_offset + std::f32::consts::TAU * 0.78].first() {
-        let tip_pos = pos2(c.x + tip.cos() * r, c.y + tip.sin() * r);
-        p.circle_filled(tip_pos, 1.8, fg);
-    }
-    if spinning {
-        ui.ctx().request_repaint();
-    }
-    resp.on_hover_text("Refresh LAN IP, Wi-Fi & Bluetooth")
-}
-
-pub fn icon_btn_about(ui: &mut egui::Ui, pal: Palette, active: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
-    let fill = if active || resp.hovered() {
-        pal.nav_active_bg
-    } else {
-        pal.bg_card_high
-    };
-    let fg = if active { pal.primary } else { pal.text_primary };
-    let p = ui.painter();
-    p.rect_filled(rect, Rounding::same(8.0), fill);
-    p.rect_stroke(rect, Rounding::same(8.0), Stroke::new(1.0_f32, pal.border));
-    let c = rect.center();
-    p.circle_stroke(c, 6.5, Stroke::new(1.5_f32, fg));
-    p.circle_filled(pos2(c.x, c.y - 3.0), 1.1, fg);
-    p.line_segment(
-        [pos2(c.x, c.y - 0.5), pos2(c.x, c.y + 3.5)],
-        Stroke::new(1.6_f32, fg),
-    );
-    resp.on_hover_text("About LiteLink")
 }
 
 pub fn file_type_badge(ui: &mut egui::Ui, pal: Palette, file_name: &str) {

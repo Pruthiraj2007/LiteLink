@@ -171,6 +171,7 @@ pub struct RuntimeData {
     pub pin_failed_attempts: u32,
     pub pin_locked_until_unix: u64,
     pub pin_ip_attempts: HashMap<String, (u32, u64)>,
+    pub last_pc_media: crate::media::PcMediaInfo,
     pub last_status_message: String,
     pub activity_log: VecDeque<String>,
 }
@@ -246,6 +247,7 @@ impl AppState {
             pin_failed_attempts: 0,
             pin_locked_until_unix: 0,
             pin_ip_attempts: HashMap::new(),
+            last_pc_media: crate::media::PcMediaInfo::default(),
             last_status_message: "Discovering paired devices on Wi-Fi…".to_string(),
             activity_log: log,
         };
@@ -736,6 +738,28 @@ impl AppState {
         });
     }
 
+    pub fn has_connected_clients(&self) -> bool {
+        self.with_lock(|d| !d.clients.is_empty())
+    }
+
+    pub fn pc_media(&self) -> crate::media::PcMediaInfo {
+        self.with_lock(|d| d.last_pc_media.clone())
+    }
+
+    pub fn set_pc_media_if_changed(
+        &self,
+        next: crate::media::PcMediaInfo,
+    ) -> Option<crate::media::PcMediaInfo> {
+        self.with_lock(|d| {
+            if d.last_pc_media == next {
+                None
+            } else {
+                d.last_pc_media = next.clone();
+                Some(next)
+            }
+        })
+    }
+
     pub fn unregister_client(&self, conn_id: u64) {
         let name = self.with_lock(|d| {
             let removed = d.clients.remove(&conn_id);
@@ -1155,6 +1179,7 @@ mod tests {
             pin_failed_attempts: 0,
             pin_locked_until_unix: 0,
             pin_ip_attempts: HashMap::new(),
+            last_pc_media: crate::media::PcMediaInfo::default(),
             last_status_message: String::new(),
             activity_log: VecDeque::new(),
         };

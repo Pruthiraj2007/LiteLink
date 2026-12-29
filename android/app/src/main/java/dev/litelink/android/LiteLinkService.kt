@@ -81,6 +81,13 @@ data class PcBatteryInfo(
     val onAcPower: Boolean = true
 )
 
+data class PcMediaInfo(
+    val title: String = "",
+    val artist: String = "",
+    val app: String = "",
+    val playing: Boolean = false
+)
+
 data class ClipboardItem(
     val text: String,
     val source: String,
@@ -152,6 +159,9 @@ class LiteLinkService : Service() {
         private val _pcBattery = MutableStateFlow<PcBatteryInfo?>(null)
         val pcBattery: StateFlow<PcBatteryInfo?> = _pcBattery
 
+        private val _pcMedia = MutableStateFlow(PcMediaInfo())
+        val pcMedia: StateFlow<PcMediaInfo> = _pcMedia
+
         private val _clipboardHistory = MutableStateFlow<List<ClipboardItem>>(emptyList())
         val clipboardHistory: StateFlow<List<ClipboardItem>> = _clipboardHistory
 
@@ -195,6 +205,7 @@ class LiteLinkService : Service() {
             } else {
                 _connected.value = false
                 _pcBattery.value = null
+                _pcMedia.value = PcMediaInfo()
             }
         }
 
@@ -425,6 +436,7 @@ class LiteLinkService : Service() {
         closeWebSocket("Unpaired")
         _connected.value = false
         _pcBattery.value = null
+        _pcMedia.value = PcMediaInfo()
         _pairedPc.value = null
         _pairedPcInitialized.value = true
         _lastError.value = null
@@ -821,6 +833,7 @@ class LiteLinkService : Service() {
                     _pairedPc.value = null
                     _pairedPcInitialized.value = true
                     _pcBattery.value = null
+                    _pcMedia.value = PcMediaInfo()
                     _lastError.value = "Pairing was revoked on PC. Please pair again."
                     updateStatus("Unpaired — please pair again")
                     logEvent("Pairing was revoked on PC")
@@ -843,6 +856,14 @@ class LiteLinkService : Service() {
                     percent = pct,
                     isCharging = msg.optBoolean("is_charging", false),
                     onAcPower = msg.optBoolean("on_ac_power", true)
+                )
+            }
+            "pc_media_update" -> {
+                _pcMedia.value = PcMediaInfo(
+                    title = msg.optString("title", ""),
+                    artist = msg.optString("artist", ""),
+                    app = msg.optString("app", ""),
+                    playing = msg.optBoolean("playing", false)
                 )
             }
             "clipboard_update" -> {
@@ -1072,45 +1093,102 @@ class LiteLinkService : Service() {
     }
 
     private fun handleMediaCommand(action: String) {
-        val am = getSystemService(AudioManager::class.java) ?: return
-        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val flags = AudioManager.FLAG_SHOW_UI
+        val normalized = action.trim().lowercase()
+        mainHandler.post {
+            val am = getSystemService(AudioManager::class.java) ?: return@post
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val before = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val step = (maxVol / 15).coerceAtLeast(1)
+            val flags = AudioManager.FLAG_SHOW_UI
 
-        fun setMusicVolumeSafe(target: Int, fallbackDir: Int) {
-            runCatching {
-                am.setStreamVolume(AudioManager.STREAM_MUSIC, target.coerceIn(0, maxVol), flags)
-            }.onFailure {
-                runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, fallbackDir, flags) }
+            fun tryAdjust(dir: Int): Pair<Int, Throwable?> {
+                val err = runCatching {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, flags)
+                }.exceptionOrNull()
+                return Pair(am.getStreamVolume(AudioManager.STREAM_MUSIC), err)
             }
-        }
 
-        when (action.lowercase()) {
-            "vol_up", "volume_up" -> {
-                val target = (curVol + 1).coerceAtMost(maxVol)
-                setMusicVolumeSafe(target, AudioManager.ADJUST_RAISE)
-                logEvent("Volume: $target/$maxVol")
+            fun trySet(target: Int): Pair<Int, Throwable?> {
+                val clamped = target.coerceIn(0, maxVol)
+                val err = runCatching {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, clamped, flags)
+                }.exceptionOrNull()
+                return Pair(am.getStreamVolume(AudioManager.STREAM_MUSIC), err)
             }
-            "vol_down", "volume_down" -> {
-                val target = (curVol - 1).coerceAtLeast(0)
-                setMusicVolumeSafe(target, AudioManager.ADJUST_LOWER)
-                logEvent("Volume: $target/$maxVol")
-            }
-            "mute" -> {
-                if (curVol > 0) {
-                    savedMusicVolume = curVol
-                    setMusicVolumeSafe(0, AudioManager.ADJUST_MUTE)
-                    logEvent("Phone audio muted")
+
+            fun applyVolumeChange(target: Int, adjustDir: Int, label: String) {
+                if (am.isVolumeFixed) {
+                    logEvent("Volume control unavailable (fixed output volume)")
+                    return
+                }
+                val (firstAfter, firstErr) = if (maxVol > 30) {
+                    trySet(target)
                 } else {
-                    val restore = if (savedMusicVolume > 0) savedMusicVolume else (maxVol / 3).coerceAtLeast(1)
-                    savedMusicVolume = -1
-                    setMusicVolumeSafe(restore, AudioManager.ADJUST_UNMUTE)
-                    logEvent("Phone audio unmuted ($restore/$maxVol)")
+                    tryAdjust(adjustDir)
+                }
+                val expectedBoundary = (adjustDir == AudioManager.ADJUST_RAISE && before >= maxVol) ||
+                    (adjustDir == AudioManager.ADJUST_LOWER && before <= 0)
+                val finalPair = if (firstAfter != before || expectedBoundary) {
+                    Pair(firstAfter, firstErr)
+                } else {
+                    // OEM fallback: swap between adjustStreamVolume and setStreamVolume.
+                    val (secondAfter, secondErr) = if (maxVol > 30) {
+                        tryAdjust(adjustDir)
+                    } else {
+                        trySet(target)
+                    }
+                    Pair(secondAfter, secondErr ?: firstErr)
+                }
+                val after = finalPair.first
+                val err = finalPair.second
+                if (err != null && after == before) {
+                    logEvent("Volume blocked by Android: ${err.javaClass.simpleName}")
+                } else {
+                    logEvent("Volume $label: $after/$maxVol")
                 }
             }
-            "play_pause" -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-            "next" -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_NEXT)
-            "prev" -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+
+            when (normalized) {
+                "vol_up", "volume_up" -> {
+                    applyVolumeChange(before + step, AudioManager.ADJUST_RAISE, "up")
+                }
+                "vol_down", "volume_down" -> {
+                    applyVolumeChange(before - step, AudioManager.ADJUST_LOWER, "down")
+                }
+                "mute" -> {
+                    val isMuted = runCatching { am.isStreamMute(AudioManager.STREAM_MUSIC) }
+                        .getOrDefault(false) || before == 0
+                    if (!isMuted) {
+                        savedMusicVolume = before
+                        val (after, err) = trySet(0).let { res ->
+                            if (res.first == 0) res else tryAdjust(AudioManager.ADJUST_MUTE)
+                        }
+                        if (err != null && after > 0) {
+                            logEvent("Mute blocked: ${err.javaClass.simpleName}")
+                        } else {
+                            logEvent("Phone audio muted")
+                        }
+                    } else {
+                        val restore = if (savedMusicVolume > 0) {
+                            savedMusicVolume
+                        } else {
+                            (maxVol / 3).coerceAtLeast(1)
+                        }
+                        savedMusicVolume = -1
+                        val (after, err) = tryAdjust(AudioManager.ADJUST_UNMUTE).let { res ->
+                            if (res.first > 0) res else trySet(restore)
+                        }
+                        if (err != null && after == 0) {
+                            logEvent("Unmute blocked: ${err.javaClass.simpleName}")
+                        } else {
+                            logEvent("Phone audio unmuted ($after/$maxVol)")
+                        }
+                    }
+                }
+                "play_pause" -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                "next" -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_NEXT)
+                "prev" -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            }
         }
     }
 

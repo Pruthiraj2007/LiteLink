@@ -7,13 +7,15 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-/** Colors derived directly from Stitch DESIGN.md ("LiteLink Design System"). */
+/** Colors derived directly from Stitch DESIGN.md & Bento Variant 1 ("Soft-Depth / Airy"). */
 object LiteLinkColors {
     val AccentAmber = Color(0xFFE07A2B)
     val SuccessLight = Color(0xFF146C2E)
     val SuccessContainerLight = Color(0xFFD7F5DF)
+    val OnSuccessContainerLight = Color(0xFF0A421B)
     val SuccessDark = Color(0xFF74DC8D)
     val SuccessContainerDark = Color(0xFF0D5324)
+    val OnSuccessContainerDark = Color(0xFFD7F5DF)
 }
 
 data class ThemeOption(
@@ -25,8 +27,8 @@ data class ThemeOption(
 )
 
 val LITELINK_THEMES = listOf(
+    ThemeOption("light", "Daylight Light", false, Color(0xFFF3F3FD), Color(0xFF1D56C9)),
     ThemeOption("dark", "Midnight Dark", true, Color(0xFF11131A), Color(0xFF1D56C9)),
-    ThemeOption("light", "Daylight Light", false, Color(0xFFFAF8FF), Color(0xFF1D56C9)),
     ThemeOption("amoled", "AMOLED Black", true, Color(0xFF000000), Color(0xFF3B82F6)),
     ThemeOption("ocean", "Ocean Blue", true, Color(0xFF071622), Color(0xFF0EA5E9)),
     ThemeOption("nord", "Nord Frost", true, Color(0xFF2E3440), Color(0xFF88C0D0)),
@@ -37,24 +39,25 @@ val LITELINK_THEMES = listOf(
 fun isLightTheme(themeId: String): Boolean = themeId == "light"
 
 private val LightScheme = lightColorScheme(
-    primary = Color(0xFF1D56C9),
+    primary = Color(0xFF003FA3),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFDFE7FD),
-    onPrimaryContainer = Color(0xFF003FA3),
+    primaryContainer = Color(0xFF1D56C9),
+    onPrimaryContainer = Color.White,
     secondary = Color(0xFF974900),
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFFFDBC7),
     onSecondaryContainer = Color(0xFF512400),
-    background = Color(0xFFFAF8FF),
+    background = Color(0xFFF3F3FD),
     onBackground = Color(0xFF191B22),
-    surface = Color(0xFFFAF8FF),
+    surface = Color(0xFFF3F3FD),
     onSurface = Color(0xFF191B22),
-    surfaceVariant = Color(0xFFF3F3FD),
+    surfaceVariant = Color(0xFFDFE2F2),
     onSurfaceVariant = Color(0xFF434653),
     surfaceContainerLowest = Color.White,
     surfaceContainerLow = Color(0xFFF3F3FD),
-    surfaceContainer = Color(0xFFEDEDF7),
-    surfaceContainerHigh = Color(0xFFE7E7F1),
+    surfaceContainer = Color.White,
+    surfaceContainerHigh = Color(0xFFEDEDF7),
+    surfaceContainerHighest = Color(0xFFE2E2EC),
     outline = Color(0xFF737685),
     outlineVariant = Color(0xFFC3C6D6),
     error = Color(0xFFBA1A1A),

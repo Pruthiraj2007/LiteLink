@@ -574,6 +574,22 @@ async fn handle_ws_client(
     };
     let _ = send_json(&mut sender, &snapshot).await;
     let _ = send_json(&mut sender, &crate::power::read_pc_telemetry()).await;
+    let initial_media = tokio::task::spawn_blocking(crate::media::read_pc_media_info)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| state.pc_media());
+    let _ = state.set_pc_media_if_changed(initial_media.clone());
+    let _ = send_json(
+        &mut sender,
+        &ServerMessage::PcMediaUpdate {
+            title: initial_media.title,
+            artist: initial_media.artist,
+            app: initial_media.app,
+            playing: initial_media.playing,
+        },
+    )
+    .await;
 
     // Do NOT re-send the old clipboard entry on every WebSocket reconnect;
     // otherwise Android repeatedly pops "LiteLink copied" every 30-60s!
@@ -699,6 +715,35 @@ async fn handle_ws_client(
                                 }
                                 ClientMessage::PcMediaCommand { action } => {
                                     handle_pc_media_command(&action);
+                                    if matches!(
+                                        action.as_str(),
+                                        "play_pause" | "next" | "prev"
+                                    ) {
+                                        let st_media = state.clone();
+                                        tokio::spawn(async move {
+                                            tokio::time::sleep(std::time::Duration::from_millis(
+                                                450,
+                                            ))
+                                            .await;
+                                            let info = tokio::task::spawn_blocking(
+                                                crate::media::read_pc_media_info,
+                                            )
+                                            .await
+                                            .ok()
+                                            .flatten()
+                                            .unwrap_or_default();
+                                            if let Some(updated) =
+                                                st_media.set_pc_media_if_changed(info)
+                                            {
+                                                st_media.broadcast(ServerMessage::PcMediaUpdate {
+                                                    title: updated.title,
+                                                    artist: updated.artist,
+                                                    app: updated.app,
+                                                    playing: updated.playing,
+                                                });
+                                            }
+                                        });
+                                    }
                                 }
                                 ClientMessage::Ping { timestamp_unix } => {
                                     let _ = send_json(&mut sender, &ServerMessage::Pong { timestamp_unix }).await;
