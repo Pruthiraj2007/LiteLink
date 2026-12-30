@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [v1.0.12] - 2026-12-30
+
+### Fixed
+- **Android CI / Compose build fix:** Removed the unsupported `drawStopIndicator` argument from the indeterminate `LinearProgressIndicator` overload in `Components.kt` (Material 3 `1.3.x` only accepts it on determinate progress bars) so `v1.0.12` ships all `v1.0.11` live-verified Android pixel fixes alongside the signed Windows and Linux builds.
+
+---
+
 ## [v1.0.11] - 2026-12-30
 
 ### Fixed

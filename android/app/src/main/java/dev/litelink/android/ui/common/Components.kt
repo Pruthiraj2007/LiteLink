@@ -112,7 +112,6 @@ fun TransferProgressCard(transfer: TransferProgress) {
                 LinearProgressIndicator(
                     trackColor = cs.surfaceContainerHighest,
                     gapSize = 0.dp,
-                    drawStopIndicator = {},
                     modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(99.dp))
                 )
             }

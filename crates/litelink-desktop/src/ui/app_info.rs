@@ -11,6 +11,13 @@ pub struct ChangelogEntry {
 
 pub const CHANGELOG: &[ChangelogEntry] = &[
     ChangelogEntry {
+        version: "1.0.12",
+        date: "2026-12",
+        highlights: &[
+            "Fixed indeterminate LinearProgressIndicator overload for Material 3 Compose and shipped the live-verified Android pixel polish across all platforms.",
+        ],
+    },
+    ChangelogEntry {
         version: "1.0.11",
         date: "2026-12",
         highlights: &[

@@ -9,6 +9,14 @@ data class ChangelogEntry(
 object ChangelogData {
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "1.0.12",
+            title = "Signed Release & Live-Verified Pixel Polish",
+            highlights = listOf(
+                "Fixed indeterminate progress bar overload for Material 3 Compose build compatibility.",
+                "Delivers all live-verified Android pixel fixes from v1.0.11 across signed APKs and Desktop releases."
+            )
+        ),
+        ChangelogEntry(
             version = "1.0.11",
             title = "Live-Verified Android Pixel Polish",
             highlights = listOf(
