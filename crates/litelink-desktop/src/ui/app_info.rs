@@ -11,7 +11,7 @@ pub struct ChangelogEntry {
 
 pub const CHANGELOG: &[ChangelogEntry] = &[
     ChangelogEntry {
-        version: "Unreleased",
+        version: "1.0.9",
         date: "2026-12",
         highlights: &[
             "Adopted Soft-Depth / Airy Bento UI across Desktop and Android with exact DESIGN.md Light & Dark tokens, 104px airy nav rail, rounded-full pill controls, ambient Light shadows, and quick Sun/Moon theme toggle.",

@@ -9,7 +9,7 @@ data class ChangelogEntry(
 object ChangelogData {
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
-            version = "Unreleased",
+            version = "1.0.9",
             title = "Soft-Depth Airy Bento & PC Media Info",
             highlights = listOf(
                 "Adopted Soft-Depth / Airy Bento theme with exact DESIGN.md Daylight & Midnight tokens, soft card edges, pill actions, and quick Sun/Moon header toggle.",

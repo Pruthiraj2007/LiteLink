@@ -1,19 +1,24 @@
-## LiteLink v1.0.8 — Windows & Linux Firewall Helper
+## LiteLink v1.0.9 — Soft-Depth / Airy Bento UI & Live PC Media Info
 
-Patch release delivering the **Windows & Linux Firewall Helper** through the in-app updater (bumps version from `v1.0.7` so existing installs automatically detect this update).
+Patch release bringing the **Soft-Depth / Airy Bento** design refresh, **live PC now-playing media metadata** on Android, and **hardened PC-to-phone volume controls** across Windows, Linux, and Android (automatically picked up by the in-app updater).
 
 🌐 **Download Website:** https://pruthiraj2007.github.io/LiteLink/
 
 ---
 
-### What's New & Fixed in v1.0.8
+### What's New & Fixed in v1.0.9
 
-- **Windows Firewall Helper (Non-Blocking):** Automatically checks `TCP 47890` / `UDP 47891` inbound rules and whether your active Wi-Fi profile is marked **`Public`** (which previously blocked LiteLink on home Wi-Fi while working on Linux or hotspots).
-- **1-Click `"Fix Firewall (Admin)"` Button:** Appears directly on Home, Connect, Settings, and Onboarding whenever rules are missing or blocked — runs a single standard UAC prompt with an optional checkbox to switch home Wi-Fi to `Private`, then immediately re-checks status.
-- **Improved Windows Installers (`Setup.exe` & `install.ps1`):** Choose between **Private networks only** (default) or **Private & Public networks** during install, with clear warnings when your active Wi-Fi is `Public`.
-- **Linux Firewall Action (`ufw` / `firewalld`):** Adds a background `pkexec` **`"Allow Ports"`** button alongside the copyable `sudo` command fallback.
-- **Zero-Warning Clean Build:** All 16 workspace unit tests pass with 0 compiler warnings.
-- **Android Compatibility:** Version bumped to `1.0.8` (`versionCode = 9`) signed with the same permanent release keystore for seamless in-place updates.
+- **Soft-Depth / Airy Bento Theme (Desktop & Android):**
+  - Updated **Daylight (Light)** and **Midnight (Dark)** palettes to the exact Stitch `DESIGN.md` / Bento Variant 1 tokens (`#F3F3FD` canvas, `#FFFFFF` cards & rail, `#C3C6D6` hairline edges, `#003FA3` / `#1D56C9` Cobalt accents, `#974900` / `#FFDBC7` warm Amber telemetry).
+  - Switched fresh installs to **Daylight Light** by default *(all 7 studio themes remain available in Settings)* with a new 1-tap **Sun/Moon toggle** on both Desktop and Android.
+  - Added the compact `104px` icon-over-label desktop navigation rail, rounded-full pill buttons, soft ambient Light-mode card elevation, and airy Bento layout across Home.
+- **Live PC Media Name, App & Play/Pause Sync (Desktop → Android):**
+  - Added `ServerMessage::PcMediaUpdate` with a native Windows SMTC reader (`windows 0.58` crate — zero PowerShell spawns) and Linux `playerctl` parser, polling **only while a phone is connected**.
+  - Android's player card now shows the **track title**, **artist**, **source app badge** (e.g., Spotify, YMusic, Chrome, VLC), and live **Play/Pause** icon.
+- **Hardened Android Remote Volume Control:**
+  - Dispatches audio commands on the main thread, scales steps for OEMs with >30 volume steps, checks `isVolumeFixed` and `isStreamMute`, adds `adjustStreamVolume` ↔ `setStreamVolume` verification fallback, and surfaces exact status/error logs in **Recent Activity**.
+  - *Note for Android 16 devices (e.g., OriginOS 6):* Android's Background Audio Hardening sets `CONTROL_AUDIO` to `foreground` by default, so OS-level background volume restrictions are now logged clearly rather than failing silently.
+- **Android In-Place Update Compatibility:** Bumped to `1.0.9` (`versionCode = 10`) and signed with the permanent LiteLink release keystore.
 
 ---
 
@@ -21,14 +26,14 @@ Patch release delivering the **Windows & Linux Firewall Helper** through the in-
 
 | Platform | File | Notes |
 | :--- | :--- | :--- |
-| **Windows 10/11 (x64)** | `LiteLink-v1.0.8-Windows-x64-Setup.exe` | Standard setup wizard with firewall profile choice & autostart |
-| **Windows Portable** | `LiteLink-v1.0.8-Windows-x64-Portable.zip` | Portable bundle with `install.ps1` |
-| **Windows Standalone** | `LiteLink-v1.0.8-Windows-x64.exe` | Single executable binary |
-| **Linux (Any Distro / Arch / Wayland)** | `LiteLink-v1.0.8-Linux-x64-Setup.run` | Interactive wizard with `ldd` check |
-| **Linux (Debian / Ubuntu / Mint)** | `LiteLink-v1.0.8-Linux-amd64.deb` | Includes launcher, `prerm`/`postrm` & systemd user service |
-| **Linux Portable** | `LiteLink-v1.0.8-Linux-x64.tar.gz` | Archive with `install.sh` |
-| **Android (Modern Phones)** | `LiteLink-v1.0.8-Android-arm64-v8a.apk` | Signed release APK (`arm64-v8a`) |
-| **Android (Universal)** | `LiteLink-v1.0.8-Android-Universal.apk` | Universal signed release APK |
+| **Windows 10/11 (x64)** | `LiteLink-v1.0.9-Windows-x64-Setup.exe` | Standard setup wizard with firewall profile choice & autostart |
+| **Windows Portable** | `LiteLink-v1.0.9-Windows-x64-Portable.zip` | Portable bundle with `install.ps1` |
+| **Windows Standalone** | `LiteLink-v1.0.9-Windows-x64.exe` | Single executable binary |
+| **Linux (Any Distro / Arch / Wayland)** | `LiteLink-v1.0.9-Linux-x64-Setup.run` | Interactive wizard with `ldd` check |
+| **Linux (Debian / Ubuntu / Mint)** | `LiteLink-v1.0.9-Linux-amd64.deb` | Includes launcher, `prerm`/`postrm` & systemd user service |
+| **Linux Portable** | `LiteLink-v1.0.9-Linux-x64.tar.gz` | Archive with `install.sh` |
+| **Android (Modern Phones)** | `LiteLink-v1.0.9-Android-arm64-v8a.apk` | Signed release APK (`arm64-v8a`) |
+| **Android (Universal)** | `LiteLink-v1.0.9-Android-Universal.apk` | Universal signed release APK |
 
 ---
 
@@ -41,6 +46,6 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 ```powershell
 # Windows PowerShell
-Get-FileHash .\LiteLink-v1.0.8-Windows-x64-Setup.exe -Algorithm SHA256
+Get-FileHash .\LiteLink-v1.0.9-Windows-x64-Setup.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```

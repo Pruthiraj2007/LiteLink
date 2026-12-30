@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
-## [Unreleased]
+## [v1.0.9] - 2026-12-30
 
 ### Changed
 - **Soft-Depth / Airy Bento UI (Desktop & Android):** Updated Light (`Daylight`) and Dark (`Midnight`) palettes to exact Stitch `DESIGN.md` / `Bento Variant 1` tokens, switched default theme for fresh installs to Light (`#F3F3FD` canvas, `#FFFFFF` cards & rail, `#C3C6D6` hairline edges, `#003FA3` / `#1D56C9` Cobalt accents, `#974900` / `#FFDBC7` warm Amber telemetry), added soft ambient Light-mode card shadows, rounded-full pill controls, compact `104px` icon-over-label desktop navigation rail, and a 1-tap Sun/Moon theme toggle on both platforms.
@@ -15,7 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **PC Now-Playing Metadata Sync (`ServerMessage::PcMediaUpdate`):** Desktop now reads the active media session natively (Windows `GlobalSystemMediaTransportControlsSessionManager` via cached `windows 0.58` crate — zero PowerShell spawns; Linux `playerctl`) only while a phone is connected and pushes track title, artist, source app (e.g., `Spotify`, `YMusic`, `Chrome`, `VLC`), and live play/pause state to the Android player card.
 
 ### Fixed
-- **Android Remote Volume Control (`LiteLinkService.kt`):** Dispatched media/volume actions on the main looper, scaled volume steps for OEMs with >30 steps (e.g., 150-step scales on vivo/Xiaomi/Samsung), checked `isVolumeFixed` and `isStreamMute`, added automatic `adjustStreamVolume` ↔ `setStreamVolume` verification fallback for background calls, and logged volume outcomes to Recent Activity.
+- **Android Remote Volume Control (`LiteLinkService.kt`):** Dispatched media/volume actions on the main looper, scaled volume steps for OEMs with >30 steps (e.g., 150-step scales on vivo/Xiaomi/Samsung), checked `isVolumeFixed` and `isStreamMute`, added automatic `adjustStreamVolume` ↔ `setStreamVolume` verification fallback for background calls, and logged volume outcomes to Recent Activity (note: Android 16 Background Audio Hardening sets `CONTROL_AUDIO` to `foreground` by default on devices like vivo OriginOS 6, so volume logs clearly surface OS blocks when minimized).
 
 ---
 
