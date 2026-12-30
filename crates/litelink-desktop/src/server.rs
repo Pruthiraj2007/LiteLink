@@ -745,6 +745,12 @@ async fn handle_ws_client(
                                         });
                                     }
                                 }
+                                ClientMessage::AudioFeedback { ok, message } => {
+                                    let trimmed: String = message.chars().take(120).collect();
+                                    if !trimmed.is_empty() {
+                                        state.set_audio_feedback(trimmed, ok);
+                                    }
+                                }
                                 ClientMessage::Ping { timestamp_unix } => {
                                     let _ = send_json(&mut sender, &ServerMessage::Pong { timestamp_unix }).await;
                                 }

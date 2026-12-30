@@ -6,8 +6,9 @@ use litelink_core::format_bytes;
 
 use crate::clipboard::write_system_clipboard;
 use crate::ui::theme::{
-    danger_btn, draw_indeterminate_bar, file_type_badge, primary_btn, relative_age, secondary_btn,
-    squircle_card, status_pill, truncate_middle, Palette, SPACE_MD, SPACE_SM,
+    danger_btn, draw_indeterminate_bar, file_type_badge, pill_progress_bar, primary_btn,
+    relative_age, secondary_btn, squircle_card, status_pill, truncate_middle, Palette, SPACE_MD,
+    SPACE_SM,
 };
 use crate::ui::LiteLinkApp;
 
@@ -138,12 +139,8 @@ impl LiteLinkApp {
                     match t.total_bytes {
                         Some(total) if total > 0 => {
                             let p = (t.transferred_bytes as f32 / total as f32).clamp(0.0, 1.0);
-                            ui.add(
-                                egui::ProgressBar::new(p)
-                                    .desired_height(10.0)
-                                    .show_percentage()
-                                    .fill(pal.primary_container),
-                            );
+                            let w = ui.available_width();
+                            pill_progress_bar(ui, pal, p, w, 10.0, pal.primary_container);
                         }
                         _ => {
                             let w = ui.available_width();

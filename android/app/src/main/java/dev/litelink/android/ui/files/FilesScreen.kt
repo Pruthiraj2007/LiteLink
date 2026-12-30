@@ -15,8 +15,6 @@ import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.ContentPasteOff
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import dev.litelink.android.ClipboardItem
 import dev.litelink.android.PairedPc
 import dev.litelink.android.TransferProgress
+import dev.litelink.android.ui.common.AiryCard
 import dev.litelink.android.ui.common.TransferProgressCard
 
 @Composable
@@ -48,11 +47,7 @@ fun FilesScreen(
 
     activeTransfer?.let { TransferProgressCard(it) }
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-        shape = RoundedCornerShape(20.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    AiryCard(cornerRadius = 20.dp) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = cs.primary, modifier = Modifier.size(32.dp))
             Text("Send Files to PC", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = cs.onSurface)
@@ -64,7 +59,7 @@ fun FilesScreen(
             if (paired != null) {
                 Button(
                     onClick = onPickFile,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(99.dp),
                     modifier = Modifier.fillMaxWidth().height(48.dp)
                 ) {
                     Icon(Icons.Rounded.UploadFile, contentDescription = null)
@@ -74,7 +69,7 @@ fun FilesScreen(
             } else {
                 FilledTonalButton(
                     onClick = onGoConnect,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(99.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Connect a PC First")
@@ -100,11 +95,7 @@ fun FilesScreen(
     }
 
     if (clipboardHistory.isEmpty()) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        AiryCard(cornerRadius = 18.dp) {
             Column(
                 Modifier.padding(20.dp).fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -126,11 +117,7 @@ fun FilesScreen(
         }
     } else {
         clipboardHistory.forEach { item ->
-            Card(
-                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            AiryCard(cornerRadius = 16.dp) {
                 Row(
                     Modifier.padding(14.dp).fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,

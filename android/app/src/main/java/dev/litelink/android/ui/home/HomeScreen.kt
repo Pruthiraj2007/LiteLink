@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -144,7 +145,8 @@ fun HomeScreen(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             paired.name,
@@ -152,7 +154,8 @@ fun HomeScreen(
                             fontWeight = FontWeight.Bold,
                             color = cs.onSurface,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Box(
                             modifier = Modifier
@@ -172,31 +175,20 @@ fun HomeScreen(
                                     if (connected) "Online" else "Offline",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (connected) successOnBg else cs.onSurfaceVariant
+                                    color = if (connected) successOnBg else cs.onSurfaceVariant,
+                                    maxLines = 1
                                 )
                             }
                         }
                     }
 
-                    val phoneTelemetryLine = if (phoneBattery.percent >= 0) {
-                        buildList {
-                            add("${phoneBattery.percent}%")
-                            if (phoneBattery.isCharging) {
-                                add(if (phoneBattery.chargingSpeed == "fast") "Fast Charging" else "Charging")
-                                phoneBattery.watts?.takeIf { it >= 1f }?.let { add("%.0fW".format(it)) }
-                            } else {
-                                add("On Battery")
-                            }
-                            phoneBattery.tempC?.takeIf { it > 0f }?.let { add("%.0f°C".format(it)) }
-                        }.joinToString(" • ")
-                    } else {
-                        "Local Wi-Fi companion"
-                    }
                     Text(
-                        phoneTelemetryLine,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (phoneBattery.isCharging) cs.secondary else cs.onSurfaceVariant
+                        "${paired.ip}:${paired.port}",
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -244,13 +236,6 @@ fun HomeScreen(
                     )
                 }
             }
-
-            Text(
-                "${paired.ip}:${paired.port}",
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
-                color = cs.onSurfaceVariant
-            )
 
             if (!connected && lastError != null) {
                 Text(lastError, fontSize = 12.sp, color = cs.error)
@@ -339,6 +324,7 @@ fun HomeScreen(
                 if (pcMedia.app.isNotBlank()) {
                     Box(
                         modifier = Modifier
+                            .widthIn(max = 96.dp)
                             .clip(RoundedCornerShape(99.dp))
                             .background(cs.surfaceContainerHigh)
                             .border(BorderStroke(1.dp, cs.outlineVariant), RoundedCornerShape(99.dp))
@@ -349,7 +335,8 @@ fun HomeScreen(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = cs.onSurfaceVariant,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -366,9 +353,9 @@ fun HomeScreen(
                         containerColor = cs.surfaceContainerHigh,
                         contentColor = cs.onSurface
                     ),
-                    modifier = Modifier.size(42.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
-                    Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(19.dp))
                 }
                 FilledIconButton(
                     onClick = {
@@ -393,9 +380,9 @@ fun HomeScreen(
                         containerColor = cs.surfaceContainerHigh,
                         contentColor = cs.onSurface
                     ),
-                    modifier = Modifier.size(42.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = "Next", modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.SkipNext, contentDescription = "Next", modifier = Modifier.size(19.dp))
                 }
                 FilledTonalIconButton(
                     onClick = { onPcMedia("vol_down") },
@@ -403,9 +390,9 @@ fun HomeScreen(
                         containerColor = cs.surfaceContainerHigh,
                         contentColor = cs.onSurface
                     ),
-                    modifier = Modifier.size(42.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
-                    Icon(Icons.Rounded.VolumeDown, contentDescription = "Volume Down", modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.VolumeDown, contentDescription = "Volume Down", modifier = Modifier.size(19.dp))
                 }
                 FilledTonalIconButton(
                     onClick = { onPcMedia("mute") },
@@ -413,9 +400,9 @@ fun HomeScreen(
                         containerColor = cs.surfaceContainerHigh,
                         contentColor = cs.onSurface
                     ),
-                    modifier = Modifier.size(42.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
-                    Icon(Icons.Rounded.VolumeOff, contentDescription = "Mute", modifier = Modifier.size(19.dp))
+                    Icon(Icons.Rounded.VolumeOff, contentDescription = "Mute", modifier = Modifier.size(18.dp))
                 }
                 FilledTonalIconButton(
                     onClick = { onPcMedia("vol_up") },
@@ -423,9 +410,9 @@ fun HomeScreen(
                         containerColor = cs.surfaceContainerHigh,
                         contentColor = cs.onSurface
                     ),
-                    modifier = Modifier.size(42.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
-                    Icon(Icons.Rounded.VolumeUp, contentDescription = "Volume Up", modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.VolumeUp, contentDescription = "Volume Up", modifier = Modifier.size(19.dp))
                 }
             }
         }

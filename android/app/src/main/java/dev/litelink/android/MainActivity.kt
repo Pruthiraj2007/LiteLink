@@ -69,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -359,31 +360,39 @@ class MainActivity : ComponentActivity() {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                LiteLinkLogo(size = 36.dp, cornerRadius = 10.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                LiteLinkLogo(size = 38.dp, cornerRadius = 11.dp)
                                 Spacer(Modifier.width(10.dp))
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         AppInfo.APP_NAME,
                                         color = cs.onBackground,
-                                        fontSize = 22.sp,
+                                        fontSize = 21.sp,
                                         fontWeight = FontWeight.Bold,
-                                        lineHeight = 24.sp
+                                        lineHeight = 23.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         if (connected) "Synced live" else AppInfo.TAGLINE,
                                         color = if (connected) successColor else cs.onSurfaceVariant,
-                                        fontSize = 11.5.sp
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
+                            Spacer(Modifier.width(8.dp))
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(40.dp)
                                         .clip(CircleShape)
                                         .background(cs.surfaceContainer)
                                         .border(1.dp, cs.outlineVariant, CircleShape)
@@ -398,12 +407,12 @@ class MainActivity : ComponentActivity() {
                                         if (darkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
                                         contentDescription = if (darkTheme) "Switch to Daylight" else "Switch to Midnight",
                                         tint = cs.secondary,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(40.dp)
                                         .clip(CircleShape)
                                         .background(cs.surfaceContainer)
                                         .border(1.dp, cs.outlineVariant, CircleShape)
@@ -425,12 +434,12 @@ class MainActivity : ComponentActivity() {
                                         Icons.Rounded.Refresh,
                                         contentDescription = "Refresh",
                                         tint = cs.onSurface,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(40.dp)
                                         .clip(CircleShape)
                                         .background(cs.surfaceContainer)
                                         .border(1.dp, cs.outlineVariant, CircleShape)
@@ -441,7 +450,7 @@ class MainActivity : ComponentActivity() {
                                         Icons.Rounded.Info,
                                         contentDescription = "About LiteLink",
                                         tint = cs.onSurface,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
                             }
@@ -566,7 +575,7 @@ class MainActivity : ComponentActivity() {
                                     manualIp = manualIp,
                                     manualPort = manualPort,
                                     laptopPin = laptopPin,
-                                    successColor = successColor,
+                                    successColor = successOnBg,
                                     successBg = successBg,
                                     onManualIpChange = { manualIp = it },
                                     onManualPortChange = { manualPort = it },
@@ -747,6 +756,11 @@ class MainActivity : ComponentActivity() {
                                             Intent(Intent.ACTION_VIEW, Uri.parse(url)),
                                             "No browser app found to open link"
                                         )
+                                    },
+                                    onCopyText = { text, label ->
+                                        val cm = getSystemService(ClipboardManager::class.java)
+                                        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+                                        showMessage("Copied $label to clipboard!")
                                     },
                                     onUnpair = {
                                         Prefs.clearPairedPc(this@MainActivity)

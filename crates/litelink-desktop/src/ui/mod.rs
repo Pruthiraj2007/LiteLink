@@ -26,9 +26,9 @@ use crate::updater::UpdaterHandle;
 use app_info::{apply_firewall_fix, detect_firewall, FirewallStatus, FirewallUpdate};
 use settings::SettingsTab;
 use theme::{
-    apply_theme, draw_indeterminate_bar, draw_logo_mark, draw_nav_icon, draw_theme_toggle_circle,
-    paint_logo_mark, primary_btn, secondary_btn, soft_card, status_pill, truncate_middle, NavTab,
-    Palette, THEME_OPTIONS,
+    apply_theme, draw_indeterminate_bar, draw_logo_mark, draw_theme_toggle_circle,
+    paint_logo_mark, paint_nav_icon_at, pill_progress_bar, primary_btn, secondary_btn, soft_card,
+    status_pill, truncate_middle, NavTab, Palette, THEME_OPTIONS,
 };
 
 const SPLASH_DURATION_SECS: f32 = 0.65;
@@ -516,69 +516,58 @@ impl LiteLinkApp {
         badge_color: Color32,
     ) {
         let selected = self.tab == target;
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(84.0, 56.0), Sense::click());
+        let p = ui.painter();
+
         let fill = if selected {
             pal.primary_container
+        } else if resp.hovered() {
+            pal.bg_card_high
         } else {
             Color32::TRANSPARENT
         };
-        let icon_fg = if selected {
-            pal.on_primary_container
-        } else {
-            pal.text_muted
-        };
-        let text_fg = if selected {
-            pal.on_primary_container
-        } else {
-            pal.text_muted
-        };
-
-        let resp = Frame::none()
-            .fill(fill)
-            .rounding(Rounding::same(14.0))
-            .inner_margin(Margin::symmetric(6.0, 9.0))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.vertical_centered(|ui| {
-                    ui.horizontal(|ui| {
-                        let pad = ((ui.available_width() - 16.0) * 0.5).max(0.0);
-                        ui.add_space(pad);
-                        draw_nav_icon(ui, target, icon_fg);
-                        if let Some(count) = badge {
-                            status_pill(
-                                ui,
-                                &count.to_string(),
-                                if selected {
-                                    Color32::from_black_alpha(65)
-                                } else {
-                                    badge_color
-                                },
-                                Color32::WHITE,
-                            );
-                        }
-                    });
-                    ui.add_space(3.0);
-                    ui.label(
-                        RichText::new(label)
-                            .size(11.5)
-                            .strong()
-                            .color(text_fg),
-                    );
-                });
-            })
-            .response
-            .interact(Sense::click());
-
+        p.rect_filled(rect, Rounding::same(14.0), fill);
         if resp.hovered() && !selected {
-            ui.painter().rect_stroke(
-                resp.rect,
-                Rounding::same(14.0),
-                Stroke::new(1.0_f32, pal.border),
+            p.rect_stroke(rect, Rounding::same(14.0), Stroke::new(1.0_f32, pal.border));
+        }
+
+        let fg = if selected {
+            pal.on_primary_container
+        } else if resp.hovered() {
+            pal.text_primary
+        } else {
+            pal.text_muted
+        };
+
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.center().x, rect.top() + 20.0),
+            Vec2::splat(18.0),
+        );
+        paint_nav_icon_at(p, icon_rect, target, fg);
+        p.text(
+            egui::pos2(rect.center().x, rect.bottom() - 14.0),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(11.5),
+            fg,
+        );
+
+        if let Some(count) = badge {
+            let dot_center = egui::pos2(rect.right() - 14.0, rect.top() + 12.0);
+            p.circle_filled(dot_center, 8.5, badge_color);
+            p.text(
+                dot_center,
+                Align2::CENTER_CENTER,
+                count.to_string(),
+                FontId::proportional(10.0),
+                Color32::WHITE,
             );
         }
+
         if resp.clicked() {
             self.tab = target;
         }
-        ui.add_space(4.0);
+        ui.add_space(6.0);
     }
 
     fn draw_drop_overlay(&self, ctx: &egui::Context, pal: Palette, target_phone: Option<&str>) {
@@ -723,12 +712,57 @@ impl eframe::App for LiteLinkApp {
             return;
         }
 
-        // Bottom slim live status strip (expands cleanly only during active transfers)
-        egui::TopBottomPanel::bottom("status_strip")
+        // Airy 104px Full-Height Left Navigation Rail (declared FIRST so it spans top-to-bottom)
+        egui::SidePanel::left("nav_rail")
+            .exact_width(104.0)
+            .resizable(false)
+            .show_separator_line(false)
             .frame(
                 Frame::none()
                     .fill(pal.bg_rail)
-                    .inner_margin(Margin::symmetric(20.0, 7.0))
+                    .inner_margin(Margin::symmetric(10.0, 22.0))
+                    .stroke(Stroke::new(1.0_f32, pal.border)),
+            )
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    draw_logo_mark(ui, 46.0);
+                });
+                ui.add_space(22.0);
+
+                self.draw_nav_item(ui, pal, NavTab::Home, "Home", None, pal.primary_container);
+                self.draw_nav_item(
+                    ui,
+                    pal,
+                    NavTab::Connect,
+                    "Connect",
+                    (pending_count > 0).then_some(pending_count),
+                    pal.accent,
+                );
+                self.draw_nav_item(ui, pal, NavTab::Files, "Files", None, pal.primary_container);
+                self.draw_nav_item(
+                    ui,
+                    pal,
+                    NavTab::Settings,
+                    "Settings",
+                    None,
+                    pal.primary_container,
+                );
+                self.draw_nav_item(ui, pal, NavTab::About, "About", None, pal.primary_container);
+
+                ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                    if draw_theme_toggle_circle(ui, pal).clicked() {
+                        let next = if pal.is_dark { "light" } else { "dark" };
+                        self.set_theme_id(ctx, next);
+                    }
+                });
+            });
+
+        // Slim Bottom Live Status Strip (spans workspace area beside the full-height left rail)
+        egui::TopBottomPanel::bottom("status_strip")
+            .frame(
+                Frame::none()
+                    .fill(pal.bg_canvas)
+                    .inner_margin(Margin::symmetric(28.0, 8.0))
                     .stroke(Stroke::new(1.0_f32, pal.border)),
             )
             .show(ctx, |ui| {
@@ -753,16 +787,11 @@ impl eframe::App for LiteLinkApp {
                         match t.total_bytes {
                             Some(total) if total > 0 => {
                                 let p = (t.transferred_bytes as f32 / total as f32).clamp(0.0, 1.0);
-                                ui.add(
-                                    egui::ProgressBar::new(p)
-                                        .desired_width(180.0)
-                                        .desired_height(9.0)
-                                        .show_percentage()
-                                        .fill(pal.primary_container),
-                                );
+                                pill_progress_bar(ui, pal, p, 180.0, 8.0, pal.primary_container);
                                 ui.label(
                                     RichText::new(format!(
-                                        "{} / {}",
+                                        "{:.0}%  •  {} / {}",
+                                        p * 100.0,
                                         format_bytes(t.transferred_bytes),
                                         format_bytes(total)
                                     ))
@@ -772,7 +801,7 @@ impl eframe::App for LiteLinkApp {
                                 );
                             }
                             _ => {
-                                draw_indeterminate_bar(ui, pal, Vec2::new(180.0, 9.0));
+                                draw_indeterminate_bar(ui, pal, Vec2::new(180.0, 8.0));
                                 ui.label(
                                     RichText::new(format!(
                                         "{} sent…",
@@ -805,54 +834,9 @@ impl eframe::App for LiteLinkApp {
                 });
             });
 
-        // Airy 104px Left Navigation Rail matching Stitch Soft-Depth / Airy Bento
-        egui::SidePanel::left("nav_rail")
-            .exact_width(104.0)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(
-                Frame::none()
-                    .fill(pal.bg_rail)
-                    .inner_margin(Margin::symmetric(10.0, 22.0))
-                    .stroke(Stroke::new(1.0_f32, pal.border)),
-            )
-            .show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    draw_logo_mark(ui, 44.0);
-                });
-                ui.add_space(20.0);
-
-                self.draw_nav_item(ui, pal, NavTab::Home, "Home", None, pal.primary_container);
-                self.draw_nav_item(
-                    ui,
-                    pal,
-                    NavTab::Connect,
-                    "Connect",
-                    (pending_count > 0).then_some(pending_count),
-                    pal.accent,
-                );
-                self.draw_nav_item(ui, pal, NavTab::Files, "Files", None, pal.primary_container);
-                self.draw_nav_item(
-                    ui,
-                    pal,
-                    NavTab::Settings,
-                    "Settings",
-                    None,
-                    pal.primary_container,
-                );
-                self.draw_nav_item(ui, pal, NavTab::About, "About", None, pal.primary_container);
-
-                ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-                    if draw_theme_toggle_circle(ui, pal).clicked() {
-                        let next = if pal.is_dark { "light" } else { "dark" };
-                        self.set_theme_id(ctx, next);
-                    }
-                });
-            });
-
         // Central Fluid Content Area
         egui::CentralPanel::default()
-            .frame(Frame::none().fill(pal.bg_canvas).inner_margin(Margin::same(28.0)))
+            .frame(Frame::none().fill(pal.bg_canvas).inner_margin(Margin::symmetric(28.0, 22.0)))
             .show(ctx, |ui| {
                 if self.tab != NavTab::Home {
                     ui.horizontal(|ui| {
@@ -864,7 +848,10 @@ impl eframe::App for LiteLinkApp {
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("main_content_scroll")
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        // Small right gutter so scrollbar never hugs card borders
+                        ui.set_max_width((ui.available_width() - 8.0).max(200.0));
                         self.draw_pending_pairing_banner(ui, pal);
                         match self.tab {
                             NavTab::Home => self.draw_home(ui, pal, ctx),

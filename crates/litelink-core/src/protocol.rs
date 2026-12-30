@@ -173,6 +173,10 @@ pub enum ClientMessage {
     PcMediaCommand {
         action: String, // "play_pause" | "next" | "prev" | "vol_up" | "vol_down" | "mute"
     },
+    AudioFeedback {
+        ok: bool,
+        message: String,
+    },
     Ping {
         timestamp_unix: u64,
     },

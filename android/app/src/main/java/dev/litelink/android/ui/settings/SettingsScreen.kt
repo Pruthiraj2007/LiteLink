@@ -5,7 +5,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,8 +51,10 @@ fun SettingsScreen(
     onRequestPerms: () -> Unit,
     onCheckUpdate: () -> Unit,
     onOpenUrl: (String) -> Unit,
+    onCopyText: (String, String) -> Unit,
     onUnpair: () -> Unit
 ) {
+    val cs = MaterialTheme.colorScheme
     var activeTab by remember { mutableStateOf(SettingsTab.Appearance) }
 
     Row(
@@ -62,6 +67,19 @@ fun SettingsScreen(
             FilterChip(
                 selected = activeTab == tab,
                 onClick = { activeTab = tab },
+                shape = RoundedCornerShape(99.dp),
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = cs.primaryContainer,
+                    selectedLabelColor = cs.onPrimaryContainer,
+                    containerColor = cs.surfaceContainer,
+                    labelColor = cs.onSurface
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = activeTab == tab,
+                    borderColor = cs.outlineVariant,
+                    selectedBorderColor = cs.primaryContainer
+                ),
                 label = { Text(tab.label) }
             )
         }
@@ -96,7 +114,8 @@ fun SettingsScreen(
             keepBg = keepBg,
             batteryUnrestricted = batteryUnrestricted,
             onToggleKeepBg = onToggleKeepBg,
-            onRequestBatteryOptimization = onRequestBatteryOptimization
+            onRequestBatteryOptimization = onRequestBatteryOptimization,
+            onCopyText = onCopyText
         )
 
         SettingsTab.Updates -> UpdatesSection(

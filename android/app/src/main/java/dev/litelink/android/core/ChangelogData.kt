@@ -9,6 +9,15 @@ data class ChangelogEntry(
 object ChangelogData {
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "1.0.10",
+            title = "UI Polish & Android 16 Audio Controls",
+            highlights = listOf(
+                "Unified AiryCard borders and rounded pill buttons across Connect, Files, Settings, and About.",
+                "Fixed PC Hero card layout (removed duplicate phone battery line, prevented Online pill clipping) and sized media/top-bar controls for narrow screens.",
+                "Added MediaController fallback for media/volume commands, live AudioFeedback sent to PC, and Android 16 Background Volume Control helper in Settings > Sync."
+            )
+        ),
+        ChangelogEntry(
             version = "1.0.9",
             title = "Soft-Depth Airy Bento & PC Media Info",
             highlights = listOf(

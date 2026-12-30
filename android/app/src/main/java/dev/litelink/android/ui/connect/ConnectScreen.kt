@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import dev.litelink.android.DiscoveredPc
 import dev.litelink.android.PairedBluetoothItem
 import dev.litelink.android.PairedPc
+import dev.litelink.android.ui.common.AiryCard
 
 private fun osIconForPc(name: String): ImageVector {
     val lower = name.lowercase()
@@ -165,11 +166,7 @@ fun ConnectScreen(
     }
 
     if (paired != null) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        AiryCard(cornerRadius = 18.dp) {
             Row(
                 Modifier.padding(14.dp).fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -208,8 +205,8 @@ fun ConnectScreen(
     // Prominent Scan QR Code CTA + Paste QR Link Fallback
     Button(
         onClick = onScanQr,
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth().height(54.dp)
+        shape = RoundedCornerShape(99.dp),
+        modifier = Modifier.fillMaxWidth().height(52.dp)
     ) {
         Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(10.dp))
@@ -218,7 +215,7 @@ fun ConnectScreen(
 
     OutlinedButton(
         onClick = { showPasteDialog = true },
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(99.dp),
         modifier = Modifier.fillMaxWidth().height(46.dp)
     ) {
         Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -230,7 +227,7 @@ fun ConnectScreen(
     FilledTonalButton(
         onClick = onSearchDevices,
         enabled = !isScanning,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(99.dp),
         modifier = Modifier.fillMaxWidth().height(46.dp)
     ) {
         if (isScanning) {
@@ -289,7 +286,7 @@ fun ConnectScreen(
                 if (pairMessage.isNotBlank()) {
                     Text(pairMessage, color = cs.onSecondaryContainer, fontSize = 12.5.sp)
                 }
-                OutlinedButton(onClick = onCancelPair, shape = RoundedCornerShape(10.dp)) {
+                OutlinedButton(onClick = onCancelPair, shape = RoundedCornerShape(99.dp)) {
                     Text("Cancel")
                 }
             }
@@ -298,11 +295,7 @@ fun ConnectScreen(
 
     Text("Nearby PCs on Wi-Fi", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onBackground)
     if (discovered.isEmpty()) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        AiryCard(cornerRadius = 18.dp) {
             Text(
                 if (isScanning) "Scanning your local network for LiteLink PCs…"
                 else "No PCs found yet. Tap Rescan, Scan PC QR Code, or Paste QR Link above.",
@@ -313,11 +306,7 @@ fun ConnectScreen(
         }
     } else {
         discovered.forEach { pc ->
-            Card(
-                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            AiryCard(cornerRadius = 18.dp) {
                 Row(
                     Modifier.padding(14.dp).fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -327,7 +316,7 @@ fun ConnectScreen(
                         Box(
                             modifier = Modifier
                                 .size(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(cs.primaryContainer),
                             contentAlignment = Alignment.Center
                         ) {
@@ -347,7 +336,7 @@ fun ConnectScreen(
                     Button(
                         onClick = { onPairPc(pc) },
                         enabled = !isPairing,
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(99.dp)
                     ) {
                         Text(if (isPairing) "Pairing…" else "Pair")
                     }
@@ -357,11 +346,7 @@ fun ConnectScreen(
     }
 
     // 6-Digit PIN Card
-    Card(
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    AiryCard(cornerRadius = 18.dp) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Enter Laptop's 6-Digit PIN", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = cs.onSurface)
             Text(
@@ -402,7 +387,7 @@ fun ConnectScreen(
                     )
                 },
                 enabled = !isPairing && laptopPin.length == 6,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(99.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(if (isPairing) "Verifying…" else "Pair with Laptop PIN")
@@ -436,10 +421,9 @@ fun ConnectScreen(
         )
     } else {
         btDevices.forEach { dev ->
-            Card(
-                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().clickable { onBluetoothDeviceTap(dev) }
+            AiryCard(
+                cornerRadius = 16.dp,
+                modifier = Modifier.clickable { onBluetoothDeviceTap(dev) }
             ) {
                 Row(Modifier.padding(14.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Icon(

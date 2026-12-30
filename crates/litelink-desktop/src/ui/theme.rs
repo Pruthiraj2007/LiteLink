@@ -339,23 +339,31 @@ pub fn apply_theme(ctx: &egui::Context, pal: Palette) {
     };
     visuals.window_fill = pal.bg_canvas;
     visuals.panel_fill = pal.bg_canvas;
-    visuals.faint_bg_color = pal.bg_card;
+    visuals.faint_bg_color = pal.bg_card_inner;
+    visuals.extreme_bg_color = pal.bg_card_inner;
     visuals.override_text_color = Some(pal.text_primary);
     visuals.widgets.noninteractive.bg_fill = pal.bg_card;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, pal.border);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
     visuals.widgets.inactive.bg_fill = pal.bg_card_high;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.border);
     visuals.widgets.inactive.rounding = Rounding::same(10.0);
     visuals.widgets.hovered.bg_fill = pal.nav_active_bg;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal.primary);
     visuals.widgets.hovered.rounding = Rounding::same(10.0);
     visuals.widgets.active.bg_fill = pal.nav_active_bg;
+    visuals.widgets.active.rounding = Rounding::same(10.0);
     visuals.selection.bg_fill = pal.nav_active_bg;
     visuals.selection.stroke = Stroke::new(1.0_f32, pal.primary);
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(SPACE_SM, SPACE_SM);
-    style.spacing.button_padding = Vec2::new(12.0, 6.0);
+    style.spacing.button_padding = Vec2::new(14.0, 7.0);
+    style.spacing.scroll.bar_width = 7.0;
+    style.spacing.scroll.bar_inner_margin = 4.0;
+    style.spacing.scroll.bar_outer_margin = 2.0;
+    style.spacing.scroll.floating = true;
     style
         .text_styles
         .insert(egui::TextStyle::Body, FontId::proportional(13.5));
@@ -363,11 +371,23 @@ pub fn apply_theme(ctx: &egui::Context, pal: Palette) {
 }
 
 pub fn squircle_card(fill: Color32, stroke: Color32, radius: f32) -> Frame {
+    let is_light = (fill.r() as u16 + fill.g() as u16 + fill.b() as u16) > 540;
+    let shadow = if is_light {
+        egui::epaint::Shadow {
+            offset: Vec2::new(0.0, 4.0),
+            blur: 16.0,
+            spread: -2.0,
+            color: Color32::from_rgba_unmultiplied(0x19, 0x1B, 0x22, 12),
+        }
+    } else {
+        egui::epaint::Shadow::NONE
+    };
     Frame::none()
         .fill(fill)
-        .rounding(Rounding::same(radius))
+        .rounding(Rounding::same(radius.max(16.0)))
         .stroke(Stroke::new(1.0_f32, stroke))
-        .inner_margin(Margin::same(SPACE_MD))
+        .shadow(shadow)
+        .inner_margin(Margin::same(18.0))
 }
 
 /// Soft-Depth / Airy Bento card matching Stitch DESIGN.md (ambient shadow in Light,
@@ -435,6 +455,77 @@ pub fn danger_btn(ui: &mut egui::Ui, pal: Palette, label: &str) -> egui::Respons
     )
 }
 
+pub fn pill_small_btn(ui: &mut egui::Ui, pal: Palette, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).size(11.5).strong().color(pal.text_muted))
+            .fill(pal.bg_card_high)
+            .stroke(Stroke::new(1.0_f32, pal.border))
+            .rounding(Rounding::same(99.0))
+            .min_size(Vec2::new(0.0, 24.0)),
+    )
+}
+
+pub fn pill_progress_bar(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    fraction: f32,
+    width: f32,
+    height: f32,
+    fill_color: Color32,
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(20.0), height), Sense::hover());
+    let p = ui.painter();
+    let r = Rounding::same(height * 0.5);
+    p.rect_filled(rect, r, pal.bg_card_highest);
+    let fw = (rect.width() * fraction.clamp(0.0, 1.0)).max(0.0);
+    if fw > 0.0 {
+        let min_fw = fw.max(height).min(rect.width());
+        p.rect_filled(
+            Rect::from_min_size(rect.min, Vec2::new(min_fw, rect.height())),
+            r,
+            fill_color,
+        );
+    }
+}
+
+pub fn paint_dashed_rect(p: &egui::Painter, rect: Rect, color: Color32, radius: f32) {
+    let dash = 5.0_f32;
+    let gap = 4.0_f32;
+    let stroke = Stroke::new(1.1_f32, color);
+    let inset = radius.min(rect.width() * 0.25).min(rect.height() * 0.25);
+    // Top & Bottom horizontal dashed runs
+    let mut x = rect.left() + inset;
+    while x < rect.right() - inset {
+        let x2 = (x + dash).min(rect.right() - inset);
+        p.line_segment([pos2(x, rect.top()), pos2(x2, rect.top())], stroke);
+        p.line_segment([pos2(x, rect.bottom()), pos2(x2, rect.bottom())], stroke);
+        x += dash + gap;
+    }
+    // Left & Right vertical dashed runs
+    let mut y = rect.top() + inset;
+    while y < rect.bottom() - inset {
+        let y2 = (y + dash).min(rect.bottom() - inset);
+        p.line_segment([pos2(rect.left(), y), pos2(rect.left(), y2)], stroke);
+        p.line_segment([pos2(rect.right(), y), pos2(rect.right(), y2)], stroke);
+        y += dash + gap;
+    }
+    // Clean soft corner arcs approximated with short line segments
+    let corners = [
+        (pos2(rect.left() + inset, rect.top() + inset), std::f32::consts::PI, std::f32::consts::PI * 1.5),
+        (pos2(rect.right() - inset, rect.top() + inset), std::f32::consts::PI * 1.5, std::f32::consts::TAU),
+        (pos2(rect.right() - inset, rect.bottom() - inset), 0.0, std::f32::consts::FRAC_PI_2),
+        (pos2(rect.left() + inset, rect.bottom() - inset), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+    ];
+    for (center, start, end) in corners {
+        let mut pts = Vec::with_capacity(5);
+        for i in 0..=4 {
+            let a = start + (end - start) * (i as f32 / 4.0);
+            pts.push(pos2(center.x + a.cos() * inset, center.y + a.sin() * inset));
+        }
+        p.add(egui::Shape::line(pts, stroke));
+    }
+}
+
 /// Circular Sun/Moon toggle at the bottom of the airy left rail.
 pub fn draw_theme_toggle_circle(ui: &mut egui::Ui, pal: Palette) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::click());
@@ -443,24 +534,23 @@ pub fn draw_theme_toggle_circle(ui: &mut egui::Ui, pal: Palette) -> egui::Respon
     } else {
         pal.bg_card_high
     };
+    let border = if resp.hovered() { pal.primary } else { pal.border };
     let p = ui.painter();
-    p.circle_filled(rect.center(), 21.0, fill);
-    p.circle_stroke(rect.center(), 21.0, Stroke::new(1.0_f32, pal.border));
+    p.circle_filled(rect.center(), 20.5, fill);
+    p.circle_stroke(rect.center(), 20.5, Stroke::new(1.0_f32, border));
     let c = rect.center();
     let fg = pal.accent;
     if pal.is_dark {
-        // Sun icon to switch to Daylight (Light)
-        p.circle_stroke(c, 5.0, Stroke::new(1.8_f32, fg));
+        p.circle_stroke(c, 4.8, Stroke::new(1.8_f32, fg));
         for i in 0..8 {
             let a = (i as f32) * std::f32::consts::FRAC_PI_4;
-            let inner = pos2(c.x + a.cos() * 7.6, c.y + a.sin() * 7.6);
-            let outer = pos2(c.x + a.cos() * 10.2, c.y + a.sin() * 10.2);
+            let inner = pos2(c.x + a.cos() * 7.4, c.y + a.sin() * 7.4);
+            let outer = pos2(c.x + a.cos() * 9.8, c.y + a.sin() * 9.8);
             p.line_segment([inner, outer], Stroke::new(1.6_f32, fg));
         }
     } else {
-        // Crescent moon icon to switch to Midnight (Dark)
-        p.circle_filled(c, 7.5, fg);
-        p.circle_filled(pos2(c.x + 3.2, c.y - 2.6), 6.5, fill);
+        p.circle_filled(c + Vec2::new(-0.5, 0.5), 7.2, fg);
+        p.circle_filled(pos2(c.x + 2.8, c.y - 2.3), 6.2, fill);
     }
     resp.on_hover_text(if pal.is_dark {
         "Switch to Daylight (Light)"
@@ -473,15 +563,97 @@ pub fn draw_theme_toggle_circle(ui: &mut egui::Ui, pal: Palette) -> egui::Respon
 pub fn draw_music_badge(ui: &mut egui::Ui, pal: Palette, size: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, Rounding::same(12.0), pal.accent_container);
+    p.rect_filled(rect, Rounding::same(13.0), pal.accent_container);
     let c = rect.center();
     let fg = pal.on_accent_container;
     let s = Stroke::new(2.0_f32, fg);
-    p.line_segment([pos2(c.x - 4.0, c.y + 6.0), pos2(c.x - 4.0, c.y - 7.0)], s);
-    p.line_segment([pos2(c.x + 7.0, c.y + 4.0), pos2(c.x + 7.0, c.y - 9.0)], s);
-    p.line_segment([pos2(c.x - 4.0, c.y - 7.0), pos2(c.x + 7.0, c.y - 9.0)], s);
-    p.circle_filled(pos2(c.x - 6.8, c.y + 6.5), 3.4, fg);
-    p.circle_filled(pos2(c.x + 4.2, c.y + 4.5), 3.4, fg);
+    // Crisp centered beamed eighth notes
+    let lx = c.x - 4.0;
+    let rx = c.x + 6.0;
+    p.line_segment([pos2(lx, c.y + 5.5), pos2(lx, c.y - 6.5)], s);
+    p.line_segment([pos2(rx, c.y + 3.5), pos2(rx, c.y - 8.5)], s);
+    p.line_segment([pos2(lx - 0.5, c.y - 6.5), pos2(rx + 0.5, c.y - 8.5)], Stroke::new(2.6_f32, fg));
+    p.circle_filled(pos2(lx - 2.6, c.y + 6.0), 3.1, fg);
+    p.circle_filled(pos2(rx - 2.6, c.y + 4.0), 3.1, fg);
+}
+
+/// Paint a crisp centered vector icon for the airy 104px left navigation rail.
+pub fn paint_nav_icon_at(p: &egui::Painter, rect: Rect, tab: NavTab, color: Color32) {
+    let s = Stroke::new(1.7_f32, color);
+    let c = rect.center();
+    match tab {
+        NavTab::Home => {
+            p.line_segment([pos2(c.x, rect.top() + 2.0), pos2(rect.left() + 1.5, c.y)], s);
+            p.line_segment([pos2(c.x, rect.top() + 2.0), pos2(rect.right() - 1.5, c.y)], s);
+            p.rect_stroke(
+                Rect::from_min_max(
+                    pos2(rect.left() + 4.0, c.y - 0.5),
+                    pos2(rect.right() - 4.0, rect.bottom() - 1.5),
+                ),
+                1.5,
+                s,
+            );
+        }
+        NavTab::Connect => {
+            p.rect_stroke(
+                Rect::from_min_max(pos2(rect.left() + 2.0, rect.top() + 2.0), pos2(c.x - 1.2, c.y - 1.2)),
+                1.5,
+                s,
+            );
+            p.rect_stroke(
+                Rect::from_min_max(pos2(c.x + 1.2, rect.top() + 2.0), pos2(rect.right() - 2.0, c.y - 1.2)),
+                1.5,
+                s,
+            );
+            p.rect_stroke(
+                Rect::from_min_max(pos2(rect.left() + 2.0, c.y + 1.2), pos2(c.x - 1.2, rect.bottom() - 2.0)),
+                1.5,
+                s,
+            );
+            p.rect_filled(
+                Rect::from_min_max(pos2(c.x + 1.6, c.y + 1.6), pos2(rect.right() - 2.0, rect.bottom() - 2.0)),
+                1.5,
+                color,
+            );
+        }
+        NavTab::Files => {
+            p.rect_stroke(
+                Rect::from_min_max(
+                    pos2(rect.left() + 1.5, rect.top() + 4.5),
+                    pos2(rect.right() - 1.5, rect.bottom() - 1.5),
+                ),
+                2.0,
+                s,
+            );
+            p.line_segment(
+                [pos2(rect.left() + 1.5, rect.top() + 4.5), pos2(c.x - 0.5, rect.top() + 4.5)],
+                s,
+            );
+            p.line_segment(
+                [pos2(rect.left() + 1.5, rect.top() + 2.5), pos2(c.x - 2.5, rect.top() + 2.5)],
+                s,
+            );
+        }
+        NavTab::Settings => {
+            p.circle_stroke(c, 4.8, s);
+            p.circle_filled(c, 1.9, color);
+            for i in 0..6 {
+                let a = (i as f32) * std::f32::consts::TAU / 6.0;
+                p.line_segment(
+                    [
+                        pos2(c.x + a.cos() * 5.2, c.y + a.sin() * 5.2),
+                        pos2(c.x + a.cos() * 7.2, c.y + a.sin() * 7.2),
+                    ],
+                    s,
+                );
+            }
+        }
+        NavTab::About => {
+            p.circle_stroke(c, 6.5, s);
+            p.circle_filled(pos2(c.x, c.y - 3.0), 1.2, color);
+            p.line_segment([pos2(c.x, c.y - 0.4), pos2(c.x, c.y + 3.8)], s);
+        }
+    }
 }
 
 /// Visual theme swatch grid shared by Onboarding and Settings > Appearance.
@@ -619,68 +791,10 @@ pub fn paint_logo_mark(p: &egui::Painter, rect: Rect) {
     );
 }
 
+#[allow(dead_code)]
 pub fn draw_nav_icon(ui: &mut egui::Ui, tab: NavTab, color: Color32) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-    let p = ui.painter();
-    let s = Stroke::new(1.6_f32, color);
-    let c = r.center();
-    match tab {
-        NavTab::Home => {
-            p.line_segment([pos2(c.x, r.top() + 2.0), pos2(r.left() + 2.0, c.y)], s);
-            p.line_segment([pos2(c.x, r.top() + 2.0), pos2(r.right() - 2.0, c.y)], s);
-            p.rect_stroke(
-                Rect::from_min_max(
-                    pos2(r.left() + 4.0, c.y),
-                    pos2(r.right() - 4.0, r.bottom() - 2.0),
-                ),
-                1.0,
-                s,
-            );
-        }
-        NavTab::Connect => {
-            // QR / Link icon
-            p.rect_stroke(
-                Rect::from_min_max(pos2(r.left() + 2.0, r.top() + 2.0), pos2(c.x - 1.0, c.y - 1.0)),
-                1.0,
-                s,
-            );
-            p.rect_stroke(
-                Rect::from_min_max(pos2(c.x + 1.0, r.top() + 2.0), pos2(r.right() - 2.0, c.y - 1.0)),
-                1.0,
-                s,
-            );
-            p.rect_stroke(
-                Rect::from_min_max(pos2(r.left() + 2.0, c.y + 1.0), pos2(c.x - 1.0, r.bottom() - 2.0)),
-                1.0,
-                s,
-            );
-            p.rect_filled(
-                Rect::from_min_max(pos2(c.x + 1.5, c.y + 1.5), pos2(r.right() - 2.0, r.bottom() - 2.0)),
-                1.0,
-                color,
-            );
-        }
-        NavTab::Files => {
-            p.rect_stroke(
-                Rect::from_min_max(
-                    pos2(r.left() + 2.0, r.top() + 4.0),
-                    pos2(r.right() - 2.0, r.bottom() - 2.0),
-                ),
-                2.0,
-                s,
-            );
-            p.line_segment([pos2(r.left() + 2.0, r.top() + 4.0), pos2(c.x, r.top() + 4.0)], s);
-        }
-        NavTab::Settings => {
-            p.circle_stroke(c, 4.5, s);
-            p.circle_filled(c, 1.8, color);
-        }
-        NavTab::About => {
-            p.circle_stroke(c, 6.0, s);
-            p.circle_filled(pos2(c.x, c.y - 3.0), 1.1, color);
-            p.line_segment([pos2(c.x, c.y - 0.5), pos2(c.x, c.y + 3.5)], s);
-        }
-    }
+    paint_nav_icon_at(ui.painter(), r, tab, color);
 }
 
 pub fn file_type_badge(ui: &mut egui::Ui, pal: Palette, file_name: &str) {

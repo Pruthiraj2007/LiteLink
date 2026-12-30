@@ -3,18 +3,24 @@ package dev.litelink.android
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
+import android.media.AudioManager
 import android.media.session.MediaController
 import android.media.session.MediaSession
+import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.view.KeyEvent
 import org.json.JSONObject
 
 class NotificationMirrorService : NotificationListenerService() {
     companion object {
         @Volatile
         var instance: NotificationMirrorService? = null
+
+        @Volatile
+        var activeMediaToken: MediaSession.Token? = null
 
         /** Rebind the listener if Notification Access is granted but Android dropped the service. */
         fun rebindIfNeeded(ctx: Context) {
@@ -23,6 +29,61 @@ class NotificationMirrorService : NotificationListenerService() {
                     requestRebind(ComponentName(ctx, NotificationMirrorService::class.java))
                 }
             }
+        }
+
+        private fun pickActiveController(ctx: Context): MediaController? {
+            if (LiteLinkService.hasNotificationAccess(ctx)) {
+                val msm = ctx.getSystemService(MediaSessionManager::class.java)
+                val comp = ComponentName(ctx, NotificationMirrorService::class.java)
+                val sessions = runCatching { msm?.getActiveSessions(comp) }.getOrNull().orEmpty()
+                val playing = sessions.firstOrNull {
+                    it.playbackState?.state == PlaybackState.STATE_PLAYING
+                }
+                if (playing != null) return playing
+                if (sessions.isNotEmpty()) return sessions.first()
+            }
+            return activeMediaToken?.let { token ->
+                runCatching { MediaController(ctx, token) }.getOrNull()
+            }
+        }
+
+        /** Control the active media session via authorized NotificationListenerService token. */
+        fun tryControlActiveMedia(ctx: Context, action: String): Boolean {
+            val controller = pickActiveController(ctx) ?: return false
+            return runCatching {
+                when (action) {
+                    "play_pause" -> {
+                        val isPlaying = controller.playbackState?.state == PlaybackState.STATE_PLAYING
+                        if (isPlaying) controller.transportControls.pause()
+                        else controller.transportControls.play()
+                        true
+                    }
+                    "next" -> {
+                        controller.transportControls.skipToNext()
+                        true
+                    }
+                    "prev" -> {
+                        controller.transportControls.skipToPrevious()
+                        true
+                    }
+                    "vol_up", "volume_up" -> {
+                        controller.adjustVolume(AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                        true
+                    }
+                    "vol_down", "volume_down" -> {
+                        controller.adjustVolume(AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                        true
+                    }
+                    else -> {
+                        val key = when (action) {
+                            "play_pause" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                            else -> return false
+                        }
+                        controller.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+                        controller.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+                    }
+                }
+            }.getOrDefault(false)
         }
     }
 
@@ -76,6 +137,9 @@ class NotificationMirrorService : NotificationListenerService() {
             } else {
                 @Suppress("DEPRECATION")
                 extras.getParcelable(Notification.EXTRA_MEDIA_SESSION)
+            }
+            if (token != null) {
+                activeMediaToken = token
             }
             val isPlaying = runCatching {
                 token?.let {

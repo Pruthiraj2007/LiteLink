@@ -23,8 +23,6 @@ import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -54,6 +52,7 @@ import dev.litelink.android.LiteLinkColors
 import dev.litelink.android.MirroredNotifItem
 import dev.litelink.android.Prefs
 import dev.litelink.android.core.ChangelogData
+import dev.litelink.android.ui.common.AiryCard
 
 @Composable
 fun AppearanceSection(
@@ -61,11 +60,7 @@ fun AppearanceSection(
     onSelectTheme: (String) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    Card(
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    AiryCard(cornerRadius = 18.dp) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Theme Palette", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onSurface)
             Text("Tap any swatch to apply live across LiteLink.", fontSize = 12.sp, color = cs.onSurfaceVariant)
@@ -212,11 +207,7 @@ fun DeviceSection(
         )
     }
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    AiryCard(cornerRadius = 18.dp) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
@@ -237,7 +228,7 @@ fun DeviceSection(
                         validationError = null
                         showRenameDialog = true
                     },
-                    shape = RoundedCornerShape(10.dp)
+                    shape = RoundedCornerShape(99.dp)
                 ) {
                     Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
@@ -278,11 +269,7 @@ fun NotificationsSection(
     onSendTestNotif: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    Card(
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    AiryCard(cornerRadius = 18.dp) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
@@ -297,12 +284,12 @@ fun NotificationsSection(
                         color = cs.onSurfaceVariant
                     )
                 }
-                FilledTonalButton(onClick = onOpenNotifSettings) {
+                FilledTonalButton(onClick = onOpenNotifSettings, shape = RoundedCornerShape(99.dp)) {
                     Text(if (notifGranted) "Manage" else "Enable")
                 }
             }
             if (hasPairedPc) {
-                OutlinedButton(onClick = onSendTestNotif, shape = RoundedCornerShape(10.dp)) {
+                OutlinedButton(onClick = onSendTestNotif, shape = RoundedCornerShape(99.dp)) {
                     Text("Send Test Notification to PC", fontSize = 12.sp)
                 }
             }
@@ -320,11 +307,7 @@ fun NotificationsSection(
     }
 
     if (mirroredNotifs.isNotEmpty()) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        AiryCard(cornerRadius = 18.dp) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Recent Mirrored Alerts", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = cs.onSurface)
                 mirroredNotifs.take(6).forEach { n ->
@@ -343,14 +326,11 @@ fun SyncSection(
     keepBg: Boolean,
     batteryUnrestricted: Boolean,
     onToggleKeepBg: (Boolean) -> Unit,
-    onRequestBatteryOptimization: () -> Unit
+    onRequestBatteryOptimization: () -> Unit,
+    onCopyText: (String, String) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    Card(
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    AiryCard(cornerRadius = 18.dp) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
@@ -386,9 +366,38 @@ fun SyncSection(
                 if (batteryUnrestricted) {
                     Icon(Icons.Rounded.CheckCircle, contentDescription = "Unrestricted", tint = cs.primary)
                 } else {
-                    FilledTonalButton(onClick = onRequestBatteryOptimization, shape = RoundedCornerShape(10.dp)) {
+                    FilledTonalButton(onClick = onRequestBatteryOptimization, shape = RoundedCornerShape(99.dp)) {
                         Text("Allow")
                     }
+                }
+            }
+        }
+    }
+
+    if (Build.VERSION.SDK_INT >= 35) {
+        val adbCmd = "adb shell cmd appops set dev.litelink.android CONTROL_AUDIO allow && adb shell cmd appops set dev.litelink.android CONTROL_AUDIO_PARTIAL allow"
+        AiryCard(cornerRadius = 18.dp) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Background Volume Control (Android 16+)", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = cs.onSurface)
+                Text(
+                    "Android 16's Background Audio Hardening restricts volume changes from minimized apps (including Link to Windows). To let your PC change phone volume in the background, optionally grant Audio Control once via ADB:",
+                    fontSize = 12.sp,
+                    color = cs.onSurfaceVariant
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(cs.surfaceContainerLow)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(adbCmd, fontSize = 11.sp, color = cs.onSurface)
+                }
+                OutlinedButton(
+                    onClick = { onCopyText(adbCmd, "ADB command") },
+                    shape = RoundedCornerShape(99.dp)
+                ) {
+                    Text("Copy ADB Command", fontSize = 12.sp)
                 }
             }
         }
@@ -402,11 +411,7 @@ fun UpdatesSection(
     onOpenUrl: (String) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    Card(
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    AiryCard(cornerRadius = 18.dp) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
@@ -420,8 +425,8 @@ fun UpdatesSection(
                 AndroidUpdateState.Idle -> {
                     Text("Checks GitHub Releases for newer signed LiteLink APKs.", fontSize = 12.sp, color = cs.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onCheckUpdate, shape = RoundedCornerShape(10.dp)) { Text("Check for Updates") }
-                        OutlinedButton(onClick = { onOpenUrl(GitHubUpdater.RELEASES_URL) }, shape = RoundedCornerShape(10.dp)) { Text("Releases") }
+                        Button(onClick = onCheckUpdate, shape = RoundedCornerShape(99.dp)) { Text("Check for Updates") }
+                        OutlinedButton(onClick = { onOpenUrl(GitHubUpdater.RELEASES_URL) }, shape = RoundedCornerShape(99.dp)) { Text("Releases") }
                     }
                 }
                 AndroidUpdateState.Checking -> {
@@ -432,18 +437,18 @@ fun UpdatesSection(
                 }
                 is AndroidUpdateState.UpToDate -> {
                     Text("You're on the latest version (v${updateState.version}).", fontSize = 12.5.sp, color = cs.onSurfaceVariant)
-                    OutlinedButton(onClick = onCheckUpdate, shape = RoundedCornerShape(10.dp)) { Text("Check Again") }
+                    OutlinedButton(onClick = onCheckUpdate, shape = RoundedCornerShape(99.dp)) { Text("Check Again") }
                 }
                 is AndroidUpdateState.Available -> {
                     Text("New version available: v${updateState.version}", fontWeight = FontWeight.SemiBold, color = LiteLinkColors.AccentAmber)
                     if (updateState.notes.isNotBlank()) Text(updateState.notes, fontSize = 12.sp, color = cs.onSurfaceVariant)
-                    Button(onClick = { onOpenUrl(updateState.pageUrl) }, shape = RoundedCornerShape(10.dp)) { Text("Download v${updateState.version}") }
+                    Button(onClick = { onOpenUrl(updateState.pageUrl) }, shape = RoundedCornerShape(99.dp)) { Text("Download v${updateState.version}") }
                 }
                 is AndroidUpdateState.Error -> {
                     Text(updateState.message, fontSize = 12.sp, color = cs.error)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onCheckUpdate, shape = RoundedCornerShape(10.dp)) { Text("Retry") }
-                        Button(onClick = { onOpenUrl(GitHubUpdater.RELEASES_URL) }, shape = RoundedCornerShape(10.dp)) { Text("Releases") }
+                        OutlinedButton(onClick = onCheckUpdate, shape = RoundedCornerShape(99.dp)) { Text("Retry") }
+                        Button(onClick = { onOpenUrl(GitHubUpdater.RELEASES_URL) }, shape = RoundedCornerShape(99.dp)) { Text("Releases") }
                     }
                 }
             }
@@ -456,11 +461,7 @@ fun ChangelogSection() {
     val cs = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ChangelogData.entries.forEach { entry ->
-            Card(
-                colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            AiryCard(cornerRadius = 18.dp) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         Modifier.fillMaxWidth(),

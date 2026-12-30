@@ -17,8 +17,6 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.litelink.android.core.AppInfo
 import dev.litelink.android.core.LiteLinkLogo
+import dev.litelink.android.ui.common.AiryCard
 
 @Composable
 fun AboutScreen(
@@ -53,11 +52,7 @@ fun AboutScreen(
         Text("About LiteLink", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = cs.onBackground)
     }
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-        shape = RoundedCornerShape(22.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    AiryCard(cornerRadius = 22.dp) {
         Column(
             modifier = Modifier.padding(22.dp).fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -76,16 +71,12 @@ fun AboutScreen(
         }
     }
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    AiryCard(cornerRadius = 18.dp) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Project Links", fontWeight = FontWeight.SemiBold, color = cs.onSurface)
             Button(
                 onClick = { onOpenUrl(AppInfo.REPO_URL) },
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(99.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -95,7 +86,7 @@ fun AboutScreen(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { onOpenUrl(AppInfo.RELEASES_URL) },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(99.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Rounded.NewReleases, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -104,7 +95,7 @@ fun AboutScreen(
                 }
                 OutlinedButton(
                     onClick = { onOpenUrl(AppInfo.ISSUES_URL) },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(99.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Rounded.BugReport, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -115,11 +106,7 @@ fun AboutScreen(
         }
     }
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainer),
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    AiryCard(cornerRadius = 18.dp) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Credits & License", fontWeight = FontWeight.SemiBold, color = cs.onSurface)
             Text(
@@ -130,7 +117,7 @@ fun AboutScreen(
             HorizontalDivider(color = cs.outlineVariant)
             OutlinedButton(
                 onClick = onReplayWelcome,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(99.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(18.dp))

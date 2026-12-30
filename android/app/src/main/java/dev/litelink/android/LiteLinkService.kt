@@ -1116,9 +1116,18 @@ class LiteLinkService : Service() {
                 return Pair(am.getStreamVolume(AudioManager.STREAM_MUSIC), err)
             }
 
+            fun sendAudioFeedback(ok: Boolean, msg: String) {
+                logEvent(msg)
+                sendJson(JSONObject().apply {
+                    put("type", "audio_feedback")
+                    put("ok", ok)
+                    put("message", msg)
+                })
+            }
+
             fun applyVolumeChange(target: Int, adjustDir: Int, label: String) {
                 if (am.isVolumeFixed) {
-                    logEvent("Volume control unavailable (fixed output volume)")
+                    sendAudioFeedback(false, "Phone output volume is fixed")
                     return
                 }
                 val (firstAfter, firstErr) = if (maxVol > 30) {
@@ -1128,23 +1137,31 @@ class LiteLinkService : Service() {
                 }
                 val expectedBoundary = (adjustDir == AudioManager.ADJUST_RAISE && before >= maxVol) ||
                     (adjustDir == AudioManager.ADJUST_LOWER && before <= 0)
-                val finalPair = if (firstAfter != before || expectedBoundary) {
+                val secondPair = if (firstAfter != before || expectedBoundary) {
                     Pair(firstAfter, firstErr)
                 } else {
                     // OEM fallback: swap between adjustStreamVolume and setStreamVolume.
-                    val (secondAfter, secondErr) = if (maxVol > 30) {
+                    val (altAfter, altErr) = if (maxVol > 30) {
                         tryAdjust(adjustDir)
                     } else {
                         trySet(target)
                     }
-                    Pair(secondAfter, secondErr ?: firstErr)
+                    Pair(altAfter, altErr ?: firstErr)
                 }
-                val after = finalPair.first
-                val err = finalPair.second
-                if (err != null && after == before) {
-                    logEvent("Volume blocked by Android: ${err.javaClass.simpleName}")
+                var after = secondPair.first
+                var err = secondPair.second
+                if (after == before && !expectedBoundary) {
+                    // Third fallback: route through active MediaSession controller if granted Notification Access.
+                    if (NotificationMirrorService.tryControlActiveMedia(this@LiteLinkService, normalized)) {
+                        after = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    }
+                }
+                if (after == before && !expectedBoundary) {
+                    val reason = err?.javaClass?.simpleName
+                        ?: "Android 16 background audio limit (CONTROL_AUDIO: foreground)"
+                    sendAudioFeedback(false, "Volume blocked: $reason")
                 } else {
-                    logEvent("Volume $label: $after/$maxVol")
+                    sendAudioFeedback(true, "Phone volume $label: $after/$maxVol")
                 }
             }
 
@@ -1163,10 +1180,11 @@ class LiteLinkService : Service() {
                         val (after, err) = trySet(0).let { res ->
                             if (res.first == 0) res else tryAdjust(AudioManager.ADJUST_MUTE)
                         }
-                        if (err != null && after > 0) {
-                            logEvent("Mute blocked: ${err.javaClass.simpleName}")
+                        if (after > 0) {
+                            val reason = err?.javaClass?.simpleName ?: "Android 16 background audio limit"
+                            sendAudioFeedback(false, "Mute blocked: $reason")
                         } else {
-                            logEvent("Phone audio muted")
+                            sendAudioFeedback(true, "Phone audio muted")
                         }
                     } else {
                         val restore = if (savedMusicVolume > 0) {
@@ -1178,16 +1196,29 @@ class LiteLinkService : Service() {
                         val (after, err) = tryAdjust(AudioManager.ADJUST_UNMUTE).let { res ->
                             if (res.first > 0) res else trySet(restore)
                         }
-                        if (err != null && after == 0) {
-                            logEvent("Unmute blocked: ${err.javaClass.simpleName}")
+                        if (after == 0) {
+                            val reason = err?.javaClass?.simpleName ?: "Android 16 background audio limit"
+                            sendAudioFeedback(false, "Unmute blocked: $reason")
                         } else {
-                            logEvent("Phone audio unmuted ($after/$maxVol)")
+                            sendAudioFeedback(true, "Phone audio unmuted ($after/$maxVol)")
                         }
                     }
                 }
-                "play_pause" -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-                "next" -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_NEXT)
-                "prev" -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                "play_pause" -> {
+                    if (!NotificationMirrorService.tryControlActiveMedia(this@LiteLinkService, "play_pause")) {
+                        dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                    }
+                }
+                "next" -> {
+                    if (!NotificationMirrorService.tryControlActiveMedia(this@LiteLinkService, "next")) {
+                        dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_NEXT)
+                    }
+                }
+                "prev" -> {
+                    if (!NotificationMirrorService.tryControlActiveMedia(this@LiteLinkService, "prev")) {
+                        dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                    }
+                }
             }
         }
     }

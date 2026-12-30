@@ -172,6 +172,7 @@ pub struct RuntimeData {
     pub pin_locked_until_unix: u64,
     pub pin_ip_attempts: HashMap<String, (u32, u64)>,
     pub last_pc_media: crate::media::PcMediaInfo,
+    pub last_audio_feedback: Option<(String, bool, u64)>,
     pub last_status_message: String,
     pub activity_log: VecDeque<String>,
 }
@@ -248,6 +249,7 @@ impl AppState {
             pin_locked_until_unix: 0,
             pin_ip_attempts: HashMap::new(),
             last_pc_media: crate::media::PcMediaInfo::default(),
+            last_audio_feedback: None,
             last_status_message: "Discovering paired devices on Wi-Fi…".to_string(),
             activity_log: log,
         };
@@ -746,6 +748,14 @@ impl AppState {
         self.with_lock(|d| d.last_pc_media.clone())
     }
 
+    pub fn set_audio_feedback(&self, message: String, ok: bool) {
+        self.with_lock(|d| {
+            d.last_audio_feedback = Some((message.clone(), ok, unix_now()));
+            d.last_status_message = message.clone();
+            push_bounded(&mut d.activity_log, message, MAX_HISTORY_ITEMS);
+        });
+    }
+
     pub fn set_pc_media_if_changed(
         &self,
         next: crate::media::PcMediaInfo,
@@ -1180,6 +1190,7 @@ mod tests {
             pin_locked_until_unix: 0,
             pin_ip_attempts: HashMap::new(),
             last_pc_media: crate::media::PcMediaInfo::default(),
+            last_audio_feedback: None,
             last_status_message: String::new(),
             activity_log: VecDeque::new(),
         };

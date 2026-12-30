@@ -6,6 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [v1.0.10] - 2026-12-30
+
+### Fixed
+- **Desktop UI layout polish (`mod.rs`, `home.rs`, `theme.rs`, `files.rs`, `main.rs`):**
+  - Declared the `104px` left navigation rail before the bottom status strip so the rail spans cleanly top-to-bottom.
+  - Replaced manual horizontal centering in `draw_nav_item` with exact vector-painted `84×56` tiles (centered icon, label, and corner badge).
+  - Bumped default window size to `1120×720` (`860×580` min), matched Row 1 (`Hero`/`Media`) and Row 2 (`Transfer`/`Clipboard`/`Notifications`) heights, guaranteed all 6 Media Remote buttons sit on one row, gave Notifications full-width stacked layout (`App + time`, `title/body`, `Mute/Dismiss`), replaced boxy `small_button` and `ProgressBar` widgets with rounded-full `pill_small_btn` & `pill_progress_bar`, added dashed dropzone borders, unified Soft-Depth shadows across all tabs, and improved `TextEdit` contrast.
+- **Android UI consistency & layout fixes (`HomeScreen.kt`, `MainActivity.kt`, `ConnectScreen.kt`, `FilesScreen.kt`, `AboutScreen.kt`, `SettingsScreen.kt`, `SettingsSections.kt`):**
+  - Removed duplicate phone battery line from the PC Hero card (Hero shows PC details; Phone Battery has its own card) and prevented long PC names from pushing the `Online` badge off-screen.
+  - Sized top bar action buttons to `40.dp` with ellipsis protection on title/subtitle, sized media buttons to `40.dp` (`46.dp` primary) for narrow screens, capped app badge width, and unified **all** screens to `AiryCard` + rounded-full pill buttons + Cobalt `FilterChip` tabs.
+- **Android volume & media routing (`NotificationMirrorService.kt`, `LiteLinkService.kt`, `protocol.rs`, `server.rs`):**
+  - Added active `MediaSession` / `MediaController` control fallback via `NotificationListenerService` (`tryControlActiveMedia`) for play/pause/skip and volume.
+  - Added `ClientMessage::AudioFeedback` so the PC immediately displays the phone's real volume status or Android 16 restriction message inside the Media Remote card.
+  - Added a transparent **Background Volume Control (Android 16+)** helper in Android **Settings → Sync** with a 1-tap **Copy ADB Command** button for devices enforcing `CONTROL_AUDIO: foreground`.
+
+---
+
 ## [v1.0.9] - 2026-12-30
 
 ### Changed

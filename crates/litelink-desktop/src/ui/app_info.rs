@@ -11,6 +11,15 @@ pub struct ChangelogEntry {
 
 pub const CHANGELOG: &[ChangelogEntry] = &[
     ChangelogEntry {
+        version: "1.0.10",
+        date: "2026-12",
+        highlights: &[
+            "Fixed Desktop rail height, nav icon centering, equal-height Bento rows, single-row 6-button Media Remote, stacked Notifications card, rounded pill progress bars & small buttons, dashed dropzone, and Light-mode input contrast.",
+            "Unified all Android screens with Soft-Depth AiryCard edges and pill buttons, removed duplicate phone battery line from PC Hero card, and protected headers/badges against text clipping.",
+            "Added active MediaController control fallback, live AudioFeedback status from phone to PC, and a Settings > Sync helper for Android 16 Background Audio Hardening.",
+        ],
+    },
+    ChangelogEntry {
         version: "1.0.9",
         date: "2026-12",
         highlights: &[
