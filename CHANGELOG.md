@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [v1.0.11] - 2026-12-30
+
+### Fixed
+- **Android pixel polish verified live on vivo V2502 (`1080×2392`):**
+  - Moved the `Online`/`Offline` pill onto line 2 beside the IP address so long PC names (`DESKTOP-7EKBMKJ`) render in full with zero truncation and zero pill wrapping.
+  - Replaced near-identical Material `VolumeDown`/`VolumeUp` glyphs with unmistakable `VolumeMute + −` / `VolumeMute + +` step icons.
+  - Removed the Material 3 gap and stop dot from progress bars (`PC` battery, `Phone` battery, and transfer cards) for smooth pill bars matching Stitch.
+  - Marked already-paired PCs under `Nearby PCs on Wi-Fi` with a `Paired`/`Saved` badge instead of a duplicate `Pair` button, and improved the scanning spinner visibility.
+  - Added a crisp white outer ring around the active theme swatch circle in `Settings > Appearance`.
+
+---
+
 ## [v1.0.10] - 2026-12-30
 
 ### Fixed

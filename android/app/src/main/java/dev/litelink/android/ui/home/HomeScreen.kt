@@ -30,9 +30,8 @@ import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.VolumeDown
+import androidx.compose.material.icons.rounded.VolumeMute
 import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledIconButton
@@ -142,21 +141,19 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        paired.name,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            paired.name,
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = cs.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(99.dp))
@@ -176,20 +173,20 @@ fun HomeScreen(
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (connected) successOnBg else cs.onSurfaceVariant,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
+                        Text(
+                            "${paired.ip}:${paired.port}",
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-
-                    Text(
-                        "${paired.ip}:${paired.port}",
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = cs.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
 
                 Spacer(Modifier.width(8.dp))
@@ -226,6 +223,8 @@ fun HomeScreen(
                         progress = { (pct / 100f).coerceIn(0f, 1f) },
                         color = if (pcBattery.isCharging) successColor else cs.primary,
                         trackColor = cs.surfaceContainerHighest,
+                        gapSize = 0.dp,
+                        drawStopIndicator = {},
                         modifier = Modifier.weight(1f).height(7.dp).clip(RoundedCornerShape(99.dp))
                     )
                     Text(
@@ -392,7 +391,7 @@ fun HomeScreen(
                     ),
                     modifier = Modifier.size(40.dp)
                 ) {
-                    Icon(Icons.Rounded.VolumeDown, contentDescription = "Volume Down", modifier = Modifier.size(19.dp))
+                    VolumeStepIcon(isUp = false, tint = cs.onSurface)
                 }
                 FilledTonalIconButton(
                     onClick = { onPcMedia("mute") },
@@ -412,7 +411,7 @@ fun HomeScreen(
                     ),
                     modifier = Modifier.size(40.dp)
                 ) {
-                    Icon(Icons.Rounded.VolumeUp, contentDescription = "Volume Up", modifier = Modifier.size(19.dp))
+                    VolumeStepIcon(isUp = true, tint = cs.onSurface)
                 }
             }
         }
@@ -524,6 +523,8 @@ fun HomeScreen(
                     progress = { (phoneBattery.percent / 100f).coerceIn(0f, 1f) },
                     color = if (isFast) cs.secondary else if (phoneBattery.isCharging) successColor else cs.primary,
                     trackColor = cs.surfaceContainerHighest,
+                    gapSize = 0.dp,
+                    drawStopIndicator = {},
                     modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(99.dp))
                 )
             }
@@ -613,5 +614,26 @@ fun HomeScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun VolumeStepIcon(isUp: Boolean, tint: Color) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy((-1).dp)
+    ) {
+        Icon(
+            Icons.Rounded.VolumeMute,
+            contentDescription = if (isUp) "Volume Up" else "Volume Down",
+            tint = tint,
+            modifier = Modifier.size(17.dp)
+        )
+        Text(
+            if (isUp) "+" else "−",
+            color = tint,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
+        )
     }
 }

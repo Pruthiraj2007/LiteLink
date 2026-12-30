@@ -11,6 +11,13 @@ pub struct ChangelogEntry {
 
 pub const CHANGELOG: &[ChangelogEntry] = &[
     ChangelogEntry {
+        version: "1.0.11",
+        date: "2026-12",
+        highlights: &[
+            "Live-verified Android pixel polish: full PC names without truncation, distinct speaker − / + volume icons, smooth pill progress bars, Paired badge on Nearby PCs, and crisp swatch rings.",
+        ],
+    },
+    ChangelogEntry {
         version: "1.0.10",
         date: "2026-12",
         highlights: &[

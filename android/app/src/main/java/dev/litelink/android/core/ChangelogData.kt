@@ -9,6 +9,16 @@ data class ChangelogEntry(
 object ChangelogData {
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "1.0.11",
+            title = "Live-Verified Android Pixel Polish",
+            highlights = listOf(
+                "Moved Online pill next to endpoint so full PC names fit cleanly without truncation.",
+                "Added distinct speaker − / + volume icons and smooth pill progress bars (removed Material 3 gap/stop dots).",
+                "Connect tab marks already-paired PCs cleanly with Paired/Saved badge and improves scan spinner visibility.",
+                "Added crisp outer ring to the selected theme swatch in Settings > Appearance."
+            )
+        ),
+        ChangelogEntry(
             version = "1.0.10",
             title = "UI Polish & Android 16 Audio Controls",
             highlights = listOf(

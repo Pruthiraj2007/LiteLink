@@ -231,7 +231,12 @@ fun ConnectScreen(
         modifier = Modifier.fillMaxWidth().height(46.dp)
     ) {
         if (isScanning) {
-            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = cs.primary,
+                trackColor = cs.primary.copy(alpha = 0.25f)
+            )
             Spacer(Modifier.width(10.dp))
             Text("Searching Wi-Fi & Bluetooth…")
         } else {
@@ -306,6 +311,10 @@ fun ConnectScreen(
         }
     } else {
         discovered.forEach { pc ->
+            val isAlreadyPaired = paired != null && (
+                (paired.deviceId.isNotBlank() && paired.deviceId == pc.deviceId) ||
+                    (paired.ip == pc.ip && paired.port == pc.port)
+                )
             AiryCard(cornerRadius = 18.dp) {
                 Row(
                     Modifier.padding(14.dp).fillMaxWidth(),
@@ -333,12 +342,28 @@ fun ConnectScreen(
                             )
                         }
                     }
-                    Button(
-                        onClick = { onPairPc(pc) },
-                        enabled = !isPairing,
-                        shape = RoundedCornerShape(99.dp)
-                    ) {
-                        Text(if (isPairing) "Pairing…" else "Pair")
+                    if (isAlreadyPaired) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(if (connected) successBg else cs.surfaceContainerHigh)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                if (connected) "Paired" else "Saved",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (connected) successColor else cs.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = { onPairPc(pc) },
+                            enabled = !isPairing,
+                            shape = RoundedCornerShape(99.dp)
+                        ) {
+                            Text(if (isPairing) "Pairing…" else "Pair")
+                        }
                     }
                 }
             }

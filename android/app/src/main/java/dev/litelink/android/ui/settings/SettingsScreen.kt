@@ -61,7 +61,7 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         SettingsTab.entries.forEach { tab ->
             FilterChip(

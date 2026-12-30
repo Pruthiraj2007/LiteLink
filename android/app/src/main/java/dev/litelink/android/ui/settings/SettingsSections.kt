@@ -92,6 +92,10 @@ fun AppearanceSection(
                                     .clip(CircleShape)
                                     .background(opt.swatchBg)
                                     .border(3.dp, opt.swatchAccent, CircleShape)
+                                    .let {
+                                        if (selected) it.border(1.5.dp, cs.onPrimaryContainer.copy(alpha = 0.85f), CircleShape)
+                                        else it
+                                    }
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
