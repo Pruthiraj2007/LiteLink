@@ -82,7 +82,7 @@ pub async fn run_discovery_beacon(state: AppState) {
 
     loop {
         let cfg = state.config();
-        let lan_ip = litelink_core::detect_lan_ip();
+        let lan_ip = state.lan_ip();
         let beacon = DiscoveryBeacon {
             app: "litelink".to_string(),
             protocol_version: PROTOCOL_VERSION,
@@ -150,7 +150,7 @@ pub async fn run_discovery_listener(state: AppState) {
 async fn probe_litelink_info(ip: &str, port: u16) -> Option<DiscoveredDevice> {
     let addr = format!("{ip}:{port}");
     let mut stream =
-        tokio::time::timeout(Duration::from_millis(220), TcpStream::connect(&addr))
+        tokio::time::timeout(Duration::from_millis(500), TcpStream::connect(&addr))
             .await
             .ok()?
             .ok()?;

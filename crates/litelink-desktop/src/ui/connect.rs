@@ -217,7 +217,8 @@ impl LiteLinkApp {
 
         ui.add_space(SPACE_SM);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Enter phone code:").size(12.5).color(pal.text_muted));
+            ui.label(RichText::new("Phone request code:").size(12.5).color(pal.text_muted))
+                .on_hover_text("Only needed when you tap Pair on your phone. To enter the PC PIN on your phone, use Pair PIN above.");
             ui.add(
                 egui::TextEdit::singleline(&mut self.pair_code_draft)
                     .hint_text("6-digit code")
@@ -301,7 +302,7 @@ impl LiteLinkApp {
             });
         } else {
             let mut to_unpair = None;
-            for dev in paired {
+            for dev in &paired {
                 let is_online = online_ids.iter().any(|id| id == &dev.device_id);
                 squircle_card(pal.bg_card, pal.border, 14.0).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
@@ -366,25 +367,42 @@ impl LiteLinkApp {
             );
         } else {
             for dev in discovered {
+                let is_online = online_ids.iter().any(|id| id == &dev.device_id);
+                let is_paired = paired.iter().any(|p| p.device_id == dev.device_id);
                 squircle_card(pal.bg_card, pal.border, 12.0).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(RichText::new(&dev.name).strong().color(pal.text_primary));
-                    ui.label(
-                        RichText::new(format!("{} • {}:{}", dev.platform, dev.ip, dev.port))
-                            .size(12.0)
-                            .monospace()
-                            .color(pal.text_muted),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(&dev.name).strong().color(pal.text_primary));
+                            ui.label(
+                                RichText::new(format!("{} • {}:{}", dev.platform, dev.ip, dev.port))
+                                    .size(12.0)
+                                    .monospace()
+                                    .color(pal.text_muted),
+                            );
+                        });
+                        if is_online || is_paired {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                status_pill(
+                                    ui,
+                                    if is_online { "Online" } else { "Paired" },
+                                    pal.success_container,
+                                    pal.on_success_container,
+                                );
+                            });
+                        }
+                    });
                 });
                 ui.add_space(6.0);
             }
         }
         ui.add_space(SPACE_SM);
         ui.horizontal_wrapped(|ui| {
+            let input_w = (ui.available_width() - 120.0).clamp(180.0, 260.0);
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.manual_ip_draft)
                     .hint_text("Manual IP (e.g. 192.168.1.42)")
-                    .desired_width(230.0),
+                    .desired_width(input_w),
             );
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (secondary_btn(ui, pal, "Probe & Add").clicked() || enter)

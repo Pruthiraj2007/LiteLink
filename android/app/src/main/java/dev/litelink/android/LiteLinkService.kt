@@ -335,6 +335,7 @@ class LiteLinkService : Service() {
         }
         acquireWifiLock()
 
+        scope.launch { DiscoveryClient.listenLoop(applicationContext) }
         scope.launch { DiscoveryClient.broadcastLoop(applicationContext) }
         scope.launch { connectLoop() }
         scope.launch { telemetryLoop() }

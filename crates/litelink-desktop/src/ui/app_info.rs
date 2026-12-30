@@ -1,6 +1,6 @@
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const REPO_URL: &str = "https://github.com/Pruthiraj-Lenka/LiteLink";
-pub const ISSUES_URL: &str = "https://github.com/Pruthiraj-Lenka/LiteLink/issues";
+pub const REPO_URL: &str = "https://github.com/Pruthiraj2007/LiteLink";
+pub const ISSUES_URL: &str = "https://github.com/Pruthiraj2007/LiteLink/issues";
 pub const LICENSE_NAME: &str = "MIT License";
 
 pub struct ChangelogEntry {
@@ -10,6 +10,15 @@ pub struct ChangelogEntry {
 }
 
 pub const CHANGELOG: &[ChangelogEntry] = &[
+    ChangelogEntry {
+        version: "1.0.13",
+        date: "2026-12",
+        highlights: &[
+            "Fixed Windows firewall detector false-positive from stale binary paths and fixed About repo links (Pruthiraj2007/LiteLink).",
+            "Hardened PC-phone reconnects: evicted duplicate stale WebSocket sessions, moved Android UDP discovery listener into LiteLinkService for background IP updates, and widened Wi-Fi scan TCP timeout to 500ms.",
+            "Added Paired/Online badges on Desktop Nearby Wi-Fi list, clearer PIN request label, wider Manual IP input, and matching dashed Files dropzone.",
+        ],
+    },
     ChangelogEntry {
         version: "1.0.12",
         date: "2026-12",
@@ -316,8 +325,12 @@ fn powershell_no_window(script: &str) -> std::io::Result<std::process::Output> {
 
 #[cfg(target_os = "windows")]
 fn detect_windows_firewall(tcp_port: u16, udp_port: u16) -> FirewallStatus {
+    let exe_path = std::env::current_exe()
+        .map(|p| p.to_string_lossy().replace('\'', "''"))
+        .unwrap_or_default();
     let script = format!(
         r#"$ErrorActionPreference='SilentlyContinue'
+$exe = '{exe_path}'.ToLowerInvariant()
 $p = Get-NetConnectionProfile | Where-Object {{ $_.IPv4Connectivity -ne 'Disconnected' }} | Sort-Object @{{ Expression = {{ if ($_.InterfaceAlias -match 'Wi-Fi|WiFi|WLAN') {{ 0 }} else {{ 1 }} }} }} | Select-Object -First 1
 $cat = if ($p) {{ "$($p.NetworkCategory)" }} else {{ 'Unknown' }}
 $iface = if ($p) {{ ("$($p.InterfaceAlias)" -replace '\|',' ') }} else {{ '' }}
@@ -328,6 +341,12 @@ function Test-LLRule([string]$proto, [int]$port, [string]$activeCat) {{
     $pf = $r | Get-NetFirewallPortFilter
     if ($pf.Protocol -ne $proto) {{ continue }}
     if (-not ($pf.LocalPort -contains "$port" -or $pf.LocalPort -eq 'Any')) {{ continue }}
+    $af = $r | Get-NetFirewallApplicationFilter
+    $prog = "$($af.Program)".Trim()
+    if ($prog -and $prog -ne 'Any') {{
+      $expanded = [Environment]::ExpandEnvironmentVariables($prog).ToLowerInvariant()
+      if ($exe -and $expanded -ne $exe) {{ continue }}
+    }}
     $rp = "$($r.Profile)"
     if ($rp -match 'Any') {{ return $true }}
     if ($activeCat -eq 'Private' -and $rp -match 'Private') {{ return $true }}
@@ -360,11 +379,7 @@ fn apply_windows_firewall_fix(
 ) -> Result<String, String> {
     let tcp_name = format!("LiteLink Sync (TCP {tcp_port})");
     let udp_name = format!("LiteLink Discovery (UDP {udp_port})");
-    let profile_arg = if switch_to_private {
-        "private"
-    } else {
-        "private,public"
-    };
+    let profile_arg = "private,public";
     let mut cmds = vec![
         format!("netsh advfirewall firewall delete rule name=\"{tcp_name}\" | Out-Null"),
         format!("netsh advfirewall firewall delete rule name=\"{udp_name}\" | Out-Null"),

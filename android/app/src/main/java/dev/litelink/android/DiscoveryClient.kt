@@ -28,6 +28,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class DiscoveredPc(
     val deviceId: String,
@@ -61,6 +62,7 @@ object DiscoveryClient {
     val scanStatus: StateFlow<String> = _scanStatus
 
     private val map = linkedMapOf<String, DiscoveredPc>()
+    private val isListening = AtomicBoolean(false)
 
     private val probeClient = OkHttpClient.Builder()
         .connectTimeout(400, TimeUnit.MILLISECONDS)
@@ -72,6 +74,7 @@ object DiscoveryClient {
      * Acquires a WifiManager.MulticastLock so Android/vivo Wi-Fi chips do NOT drop broadcast packets.
      */
     suspend fun listenLoop(ctx: Context) = withContext(Dispatchers.IO) {
+        if (!isListening.compareAndSet(false, true)) return@withContext
         val wifi = ctx.applicationContext.getSystemService(WifiManager::class.java)
         val lock = runCatching {
             wifi?.createMulticastLock("litelink_discovery")?.apply {
@@ -127,6 +130,7 @@ object DiscoveryClient {
                 }
             }
         } finally {
+            isListening.set(false)
             runCatching { if (lock?.isHeld == true) lock.release() }
         }
     }

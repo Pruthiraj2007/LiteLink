@@ -676,6 +676,8 @@ impl AppState {
 
     pub fn register_client(&self, paired: &PairedDevice, addr: String) -> u64 {
         let conn_id = self.with_lock(|d| {
+            // Evict any stale half-open session for the same device so UI state stays deterministic.
+            d.clients.retain(|_, c| c.device_id != paired.device_id);
             let id = d.next_conn_id;
             d.next_conn_id += 1;
             d.clients.insert(

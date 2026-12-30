@@ -6,9 +6,9 @@ use litelink_core::format_bytes;
 
 use crate::clipboard::write_system_clipboard;
 use crate::ui::theme::{
-    danger_btn, draw_indeterminate_bar, file_type_badge, pill_progress_bar, primary_btn,
-    relative_age, secondary_btn, squircle_card, status_pill, truncate_middle, Palette, SPACE_MD,
-    SPACE_SM,
+    danger_btn, draw_indeterminate_bar, file_type_badge, paint_dashed_rect, pill_progress_bar,
+    primary_btn, relative_age, secondary_btn, squircle_card, status_pill, truncate_middle,
+    Palette, SPACE_MD, SPACE_SM,
 };
 use crate::ui::LiteLinkApp;
 
@@ -29,10 +29,9 @@ impl LiteLinkApp {
         ui.add_space(SPACE_MD);
 
         // Outbox / Send File Dropzone
-        Frame::none()
+        let dz_resp = Frame::none()
             .fill(pal.bg_card)
             .rounding(Rounding::same(18.0))
-            .stroke(Stroke::new(1.5_f32, pal.primary_container))
             .inner_margin(Margin::same(18.0))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -83,6 +82,7 @@ impl LiteLinkApp {
                     }
                 });
             });
+        paint_dashed_rect(ui.painter(), dz_resp.response.rect, pal.primary_container, 18.0);
 
         // Active Transfers
         let active_transfers: Vec<_> = self

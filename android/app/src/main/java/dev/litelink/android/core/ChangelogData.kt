@@ -9,6 +9,15 @@ data class ChangelogEntry(
 object ChangelogData {
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "1.0.13",
+            title = "Cross-Device Connectivity & Windows Fixes",
+            highlights = listOf(
+                "Android now runs UDP discovery inside LiteLinkService (single-socket guard) so background mode auto-updates PC IP on DHCP changes.",
+                "Desktop fixes firewall path false-positives, evicts stale WebSocket sessions on reconnect, widens Wi-Fi scan timeout to 500ms, and fixes About links.",
+                "Added Paired/Online badges on Desktop Nearby Wi-Fi list, clearer PIN request label, wider Manual IP field, and dashed Files dropzone."
+            )
+        ),
+        ChangelogEntry(
             version = "1.0.12",
             title = "Signed Release & Live-Verified Pixel Polish",
             highlights = listOf(

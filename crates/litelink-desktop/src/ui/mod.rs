@@ -686,7 +686,11 @@ impl eframe::App for LiteLinkApp {
                     .values()
                     .filter(|p| matches!(p.status, PairApprovalState::Pending))
                     .count();
-                let phone = d.clients.values().next().map(|c| c.name.clone());
+                let phone = d
+                    .clients
+                    .values()
+                    .max_by_key(|c| c.conn_id)
+                    .map(|c| c.name.clone());
                 let transfers: Vec<_> = d.active_transfers.values().cloned().collect();
                 (
                     pending,

@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [v1.0.13] - 2026-12-30
+
+### Fixed
+- **Windows firewall detector false-positive (`app_info.rs`):** Program-scoped firewall rules now only count as OK when their executable path matches the running `litelink-desktop.exe` (preventing stale rules for old `target\release` or `OneDrive\Desktop` builds from masking a blocked app). `Fix Firewall (Admin)` now keeps `profile=private,public` so switching between home Wi-Fi and hotspot/`Public` profiles stays connected.
+- **Wrong About repository links (`app_info.rs`):** Updated `REPO_URL` and `ISSUES_URL` from `Pruthiraj-Lenka/LiteLink` to `Pruthiraj2007/LiteLink`.
+- **WebSocket reconnect & Wi-Fi discovery (`state.rs`, `ui/mod.rs`, `discovery.rs`, `DiscoveryClient.kt`, `LiteLinkService.kt`):**
+  - Desktop now evicts stale half-open WebSocket entries for the same `device_id` on reconnect and deterministically picks the newest active session.
+  - Desktop UDP beacon now reuses the cached LAN IP instead of re-enumerating adapters every 2.5s, and active subnet probe TCP timeout widened from `220ms` to `500ms`.
+  - Android now starts `DiscoveryClient.listenLoop` inside `LiteLinkService` (guarded by `AtomicBoolean` so only one UDP `47891` socket binds) so background/screen-off mode still tracks PC DHCP IP changes.
+- **Desktop Connect & Files polish (`connect.rs`, `files.rs`):** Added `Paired`/`Online` badges on Desktop `Nearby on Wi-Fi`, clarified `"Phone request code:"` with a tooltip pointing to `Pair PIN`, widened the `Manual IP` input, and matched the Files dropzone to the dashed Bento border.
+
+---
+
 ## [v1.0.12] - 2026-12-30
 
 ### Fixed
