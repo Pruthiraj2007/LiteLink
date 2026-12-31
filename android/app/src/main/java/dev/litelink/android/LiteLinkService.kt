@@ -1451,14 +1451,12 @@ class LiteLinkService : Service() {
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(media.title)
             .setContentText(subtitle)
-            .setSubText("PC Media • ${paired.displayName}")
             .setGroup(GROUP_KEY)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppIntent(OPEN_HOME, 200))
             .addAction(makeAction(android.R.drawable.ic_media_previous, "Prev", serviceActionIntent(ACTION_MEDIA_PREV, 201)))
             .addAction(makeAction(playPauseIcon, playPauseLabel, serviceActionIntent(ACTION_MEDIA_PLAY_PAUSE, 202)))
             .addAction(makeAction(android.R.drawable.ic_media_next, "Next", serviceActionIntent(ACTION_MEDIA_NEXT, 203)))
-            .setStyle(Notification.BigTextStyle().bigText("$subtitle\nTap Prev / $playPauseLabel / Next to control ${paired.displayName}"))
             .build()
 
         nm.notify(MEDIA_NOTIF_ID, notif)
@@ -1470,41 +1468,30 @@ class LiteLinkService : Service() {
         val isConnected = _connected.value
         val transfer = _activeTransfer.value
         val pcBat = _pcBattery.value
-        val phoneBat = _phoneBattery.value
-        val media = _pcMedia.value
-        val lastClip = _clipboardHistory.value.firstOrNull()
-        val label = appLabel()
 
         val title = when {
             transfer != null -> "${transfer.direction} ${transfer.fileName}"
-            paired == null -> "$label • Not paired"
-            isConnected -> {
-                val batSuffix = pcBat?.percent?.let { " • PC $it%" }.orEmpty()
-                "$label • ${paired.displayName}$batSuffix"
-            }
-            else -> "$label • Offline"
+            paired == null -> "Not paired"
+            else -> paired.displayName
         }
 
         val compactText = when {
             transfer != null && transfer.totalBytes > 0 -> {
                 val pct = (transfer.percent * 100f).toInt().coerceIn(0, 100)
-                "$pct% complete"
+                "$pct%"
             }
             transfer != null -> "Transferring…"
-            paired == null -> "Tap Pair PC to connect over Wi-Fi"
-            isConnected && media.title.isNotBlank() -> {
-                val appPart = if (media.app.isNotBlank()) " • ${media.app}" else ""
-                "♪ ${media.title}$appPart"
-            }
+            paired == null -> "Tap Pair PC to connect"
             isConnected -> {
-                val pcState = when {
-                    pcBat?.isCharging == true -> "PC Charging"
-                    pcBat?.onAcPower == true -> "PC on AC"
-                    else -> "Ready"
+                val pct = pcBat?.percent
+                when {
+                    pct != null && pcBat.isCharging -> "$pct% ⚡"
+                    pct != null -> "$pct%"
+                    pcBat?.onAcPower == true -> "AC"
+                    else -> "Online"
                 }
-                "Connected • $pcState"
             }
-            else -> text
+            else -> "Offline"
         }
 
         val openTarget = if (paired == null) OPEN_CONNECT else OPEN_HOME
@@ -1517,44 +1504,17 @@ class LiteLinkService : Service() {
             .setOngoing(true)
             .setContentIntent(openAppIntent(openTarget, 100))
 
-        if (transfer != null) {
-            if (transfer.totalBytes > 0) {
+        when {
+            transfer != null && transfer.totalBytes > 0 -> {
                 val pct = (transfer.percent * 100f).toInt().coerceIn(0, 100)
                 builder.setProgress(100, pct, false)
-            } else {
+            }
+            transfer != null -> {
                 builder.setProgress(100, 0, true)
             }
-        }
-
-        val details = buildList {
-            if (paired != null) {
-                val pcState = if (isConnected) "Online (${paired.ip}:${paired.port})" else "Offline — $text"
-                add("PC: ${paired.displayName} — $pcState")
+            paired != null && isConnected && pcBat?.percent != null -> {
+                builder.setProgress(100, pcBat.percent.coerceIn(0, 100), false)
             }
-            if (isConnected && pcBat?.percent != null) {
-                val charge = if (pcBat.isCharging) "Charging" else if (pcBat.onAcPower) "AC" else "Battery"
-                add("PC Battery: ${pcBat.percent}% ($charge)")
-            }
-            if (phoneBat.percent >= 0) {
-                val speed = when {
-                    !phoneBat.isCharging -> "On Battery"
-                    phoneBat.chargingSpeed == "fast" -> "Fast Charging"
-                    else -> "Charging"
-                }
-                val watt = phoneBat.watts?.takeIf { it >= 1f }?.let { " • ${it.toInt()}W" }.orEmpty()
-                add("Phone Battery: ${phoneBat.percent}% ($speed$watt)")
-            }
-            if (isConnected && media.title.isNotBlank()) {
-                val artistPart = if (media.artist.isNotBlank()) " — ${media.artist}" else ""
-                add("Now Playing: ${media.title}$artistPart")
-            }
-            if (lastClip != null) {
-                val preview = lastClip.text.replace(Regex("\\s+"), " ").take(56)
-                add("Clipboard (${lastClip.source}): $preview")
-            }
-        }
-        if (details.isNotEmpty()) {
-            builder.setStyle(Notification.BigTextStyle().bigText(details.joinToString("\n")))
         }
 
         if (transfer != null) {
