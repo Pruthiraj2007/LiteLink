@@ -198,10 +198,14 @@ class LiteLinkService : Service() {
         }
 
         fun notifyPairedPcUpdated(pc: PairedPc?) {
+            val prev = _pairedPc.value
             _pairedPc.value = pc
             _pairedPcInitialized.value = true
             if (pc != null) {
-                activeInstance?.reconnectNow()
+                val connectionChanged = prev == null || prev.ip != pc.ip || prev.port != pc.port || prev.token != pc.token
+                if (connectionChanged) {
+                    activeInstance?.reconnectNow()
+                }
             } else {
                 _connected.value = false
                 _pcBattery.value = null
@@ -493,10 +497,10 @@ class LiteLinkService : Service() {
         })
         if (sent) {
             sendTelemetryOnce()
-            logEvent("Connection refreshed — online with ${pc.name}")
+            logEvent("Connection refreshed — online with ${pc.displayName}")
         } else {
             reconnectNow()
-            logEvent("Reconnecting to ${pc.name}…")
+            logEvent("Reconnecting to ${pc.displayName}…")
         }
     }
 
@@ -809,8 +813,8 @@ class LiteLinkService : Service() {
                 reconnectDelayMs = 2000L
                 _connected.value = true
                 _lastError.value = null
-                updateStatus("Synced with ${pc.name}")
-                logEvent("Connected to ${pc.name}")
+                updateStatus("Synced with ${pc.displayName}")
+                logEvent("Connected to ${pc.displayName}")
                 sendDeviceInfoNow()
                 sendTelemetryOnce()
             }
@@ -823,7 +827,7 @@ class LiteLinkService : Service() {
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (!wsRef.compareAndSet(webSocket, null)) return
                 _connected.value = false
-                updateStatus("Reconnecting to ${pc.name}…")
+                updateStatus("Reconnecting to ${pc.displayName}…")
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {

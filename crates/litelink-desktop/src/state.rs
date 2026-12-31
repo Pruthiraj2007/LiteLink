@@ -586,7 +586,7 @@ impl AppState {
                 .paired_devices
                 .iter()
                 .find(|x| x.device_id == device_id)
-                .map(|x| x.name.clone());
+                .map(|x| x.display_name().to_string());
             d.config.paired_devices.retain(|x| x.device_id != device_id);
             d.save_config_or_log();
             name
@@ -594,6 +594,53 @@ impl AppState {
         if let Some(name) = removed_name {
             self.broadcast(ServerMessage::Unpaired);
             self.push_activity(format!("Unpaired {name}"));
+        }
+    }
+
+    /// Assign or clear (`None` / blank) a local custom nickname for a paired device.
+    /// Persists immediately and updates any live connected client entry without re-pairing.
+    pub fn rename_paired_device(&self, device_id: &str, custom_name: Option<String>) -> bool {
+        let cleaned: Option<String> = custom_name
+            .map(|raw| {
+                raw.split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(48)
+                    .collect::<String>()
+            })
+            .filter(|s| !s.is_empty());
+
+        let msg = self.with_lock(|d| {
+            let Some(paired) = d
+                .config
+                .paired_devices
+                .iter_mut()
+                .find(|x| x.device_id == device_id)
+            else {
+                return None;
+            };
+            paired.custom_name = cleaned.clone();
+            let display = paired.display_name().to_string();
+            let orig = paired.name.clone();
+            for client in d.clients.values_mut() {
+                if client.device_id == device_id {
+                    client.name = display.clone();
+                }
+            }
+            d.save_config_or_log();
+            Some(if cleaned.is_some() {
+                format!("Renamed {orig} to \"{display}\"")
+            } else {
+                format!("Reset paired device name to \"{display}\"")
+            })
+        });
+
+        if let Some(activity) = msg {
+            self.push_activity(activity);
+            true
+        } else {
+            false
         }
     }
 
@@ -685,7 +732,7 @@ impl AppState {
                 ConnectedDevice {
                     conn_id: id,
                     device_id: paired.device_id.clone(),
-                    name: paired.name.clone(),
+                    name: paired.display_name().to_string(),
                     model: paired.model.clone(),
                     platform: paired.platform.clone(),
                     addr,
@@ -696,24 +743,46 @@ impl AppState {
             );
             id
         });
-        self.push_activity(format!("{} connected", paired.name));
+        self.push_activity(format!("{} connected", paired.display_name()));
         conn_id
     }
 
     pub fn update_client_info(&self, conn_id: u64, name: String, model: String, platform: String) {
         self.with_lock(|d| {
             let mut dev_id = None;
+            let trimmed_name: String = name.trim().chars().take(48).collect();
+            let trimmed_model: String = model.trim().chars().take(48).collect();
+            let trimmed_platform: String = platform.trim().chars().take(24).collect();
+            let client_dev_id = d.clients.get(&conn_id).map(|c| c.device_id.clone());
+            let saved_custom = client_dev_id.as_deref().and_then(|id| {
+                d.config
+                    .paired_devices
+                    .iter()
+                    .find(|x| x.device_id == id)
+                    .and_then(|x| x.custom_name.clone())
+                    .filter(|s| !s.trim().is_empty())
+            });
             if let Some(client) = d.clients.get_mut(&conn_id) {
-                if !name.trim().is_empty() {
-                    client.name = name.trim().chars().take(48).collect();
+                if let Some(ref custom) = saved_custom {
+                    client.name = custom.clone();
+                } else if !trimmed_name.is_empty() {
+                    client.name = trimmed_name.clone();
                 }
-                if !model.trim().is_empty() {
-                    client.model = model.trim().chars().take(48).collect();
+                if !trimmed_model.is_empty() {
+                    client.model = trimmed_model.clone();
                 }
-                if !platform.trim().is_empty() {
-                    client.platform = platform.trim().chars().take(24).collect();
+                if !trimmed_platform.is_empty() {
+                    client.platform = trimmed_platform.clone();
                 }
-                dev_id = Some((client.device_id.clone(), client.name.clone(), client.model.clone()));
+                dev_id = Some((
+                    client.device_id.clone(),
+                    if !trimmed_name.is_empty() {
+                        trimmed_name
+                    } else {
+                        client.name.clone()
+                    },
+                    client.model.clone(),
+                ));
             }
             if let Some((id, new_name, new_model)) = dev_id {
                 if let Some(paired) = d.config.paired_devices.iter_mut().find(|x| x.device_id == id) {
@@ -988,18 +1057,22 @@ fn upsert_paired_device(
 ) -> (PairedDevice, bool) {
     let device_id: String = device_id.chars().take(64).collect();
     let mut existing_muted = Vec::new();
+    let mut existing_custom_name = None;
     let mut replaced_old = false;
     if let Some(pos) = cfg
         .paired_devices
         .iter()
         .position(|x| x.device_id == device_id)
     {
-        existing_muted = cfg.paired_devices.remove(pos).muted_apps;
+        let prev = cfg.paired_devices.remove(pos);
+        existing_muted = prev.muted_apps;
+        existing_custom_name = prev.custom_name;
         replaced_old = true;
     }
     let paired = PairedDevice {
         device_id,
         name: device_name.chars().take(48).collect(),
+        custom_name: existing_custom_name,
         model: model.chars().take(48).collect(),
         platform: platform.chars().take(24).collect(),
         token: generate_token(),
@@ -1266,6 +1339,47 @@ mod tests {
         assert!(matches!(res, PinVerifyResult::Ok(_)));
         // The old PIN should not still match (with overwhelming probability).
         let _new_pin = state.generate_or_get_pin();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_paired_device_persists_and_survives_remote_info() {
+        let dir = make_temp_dir("rename_paired");
+        let state = test_state(&dir);
+        let pin = state.generate_or_get_pin();
+        let paired = match state.pair_with_pin(
+            "192.168.1.99",
+            &pin,
+            "and-123".into(),
+            "V2502".into(),
+            "vivo V2502".into(),
+            "android".into(),
+        ) {
+            PinVerifyResult::Ok(p) => p,
+            other => panic!("expected Ok, got {other:?}"),
+        };
+        let conn_id = state.register_client(&paired, "192.168.1.99".into());
+
+        assert!(state.rename_paired_device("and-123", Some("  Work   Phone  ".into())));
+        assert_eq!(state.client_name(conn_id), "Work Phone");
+
+        // Remote DeviceInfo updates original name without wiping custom nickname.
+        state.update_client_info(conn_id, "V2502-New".into(), "vivo V2502".into(), "android".into());
+        assert_eq!(state.client_name(conn_id), "Work Phone");
+        assert_eq!(
+            state.config().paired_devices[0].name,
+            "V2502-New"
+        );
+        assert_eq!(
+            state.config().paired_devices[0].display_name(),
+            "Work Phone"
+        );
+
+        // Clearing custom name resets back to the reported remote name.
+        assert!(state.rename_paired_device("and-123", None));
+        assert_eq!(state.client_name(conn_id), "V2502-New");
+        assert!(state.config().paired_devices[0].custom_name.is_none());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

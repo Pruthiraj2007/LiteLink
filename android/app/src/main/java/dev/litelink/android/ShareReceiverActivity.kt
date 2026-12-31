@@ -27,7 +27,7 @@ class ShareReceiverActivity : Activity() {
         when {
             uri != null -> {
                 val fileName = resolveName(uri) ?: "shared_file"
-                Toast.makeText(this, "Sending $fileName to ${pc.name}…", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Sending $fileName to ${pc.displayName}…", Toast.LENGTH_SHORT).show()
                 val svc = LiteLinkService.activeInstance
                 if (svc != null) {
                     svc.enqueueUpload(uri, fileName)
@@ -40,7 +40,7 @@ class ShareReceiverActivity : Activity() {
                 }
             }
             !sharedText.isNullOrBlank() -> {
-                Toast.makeText(this, "Sending text to ${pc.name}…", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Sending text to ${pc.displayName}…", Toast.LENGTH_SHORT).show()
                 val svc = LiteLinkService.activeInstance
                 if (svc != null) {
                     svc.enqueueShareText(sharedText)

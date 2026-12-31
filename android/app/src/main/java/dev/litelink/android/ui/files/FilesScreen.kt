@@ -64,7 +64,7 @@ fun FilesScreen(
                 ) {
                     Icon(Icons.Rounded.UploadFile, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Pick & Send to ${paired.name}")
+                    Text("Pick & Send to ${paired.displayName}")
                 }
             } else {
                 FilledTonalButton(

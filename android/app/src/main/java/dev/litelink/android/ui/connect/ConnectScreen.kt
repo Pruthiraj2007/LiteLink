@@ -25,9 +25,11 @@ import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Laptop
 import androidx.compose.material.icons.rounded.LaptopMac
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
@@ -100,12 +102,15 @@ fun ConnectScreen(
     onSearchDevices: () -> Unit,
     onCancelPair: () -> Unit,
     onPairPc: (DiscoveredPc) -> Unit,
+    onRenamePairedPc: (String?) -> Unit,
     onBluetoothDeviceTap: (PairedBluetoothItem) -> Unit,
     onManualConnect: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     var showPasteDialog by remember { mutableStateOf(false) }
     var pastedLink by remember { mutableStateOf("") }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameDraft by remember { mutableStateOf("") }
 
     // Auto-scan once when opening Connect tab
     LaunchedEffect(Unit) {
@@ -165,38 +170,110 @@ fun ConnectScreen(
         )
     }
 
+    if (showRenameDialog && paired != null) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text("Rename Paired PC") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Set a custom display name for this PC on your phone (does not require re-pairing).",
+                        fontSize = 13.sp,
+                        color = cs.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = renameDraft,
+                        onValueChange = { renameDraft = it.take(48) },
+                        singleLine = true,
+                        placeholder = { Text(paired.name) },
+                        supportingText = {
+                            Text("${renameDraft.trim().length}/48 chars • Original: ${paired.name}")
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (!paired.customName.isNullOrBlank()) {
+                        TextButton(
+                            onClick = {
+                                showRenameDialog = false
+                                onRenamePairedPc(null)
+                            }
+                        ) {
+                            Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Reset to ${paired.name}")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleaned = renameDraft.trim()
+                        showRenameDialog = false
+                        onRenamePairedPc(cleaned.ifBlank { null })
+                    }
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     if (paired != null) {
         AiryCard(cornerRadius = 18.dp) {
-            Row(
-                Modifier.padding(14.dp).fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Icon(osIconForPc(paired.name), contentDescription = null, tint = cs.primary)
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text("Paired: ${paired.name}", color = cs.onSurface, fontWeight = FontWeight.SemiBold)
+            Column(Modifier.padding(14.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(osIconForPc(paired.name), contentDescription = null, tint = cs.primary)
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text("Paired: ${paired.displayName}", color = cs.onSurface, fontWeight = FontWeight.SemiBold)
+                            val meta = if (!paired.customName.isNullOrBlank()) {
+                                "${paired.ip}:${paired.port} • Original: ${paired.name}"
+                            } else {
+                                "${paired.ip}:${paired.port}"
+                            }
+                            Text(
+                                meta,
+                                color = cs.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(if (connected) successBg else cs.surfaceContainerHigh)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
                         Text(
-                            "${paired.ip}:${paired.port}",
-                            color = cs.onSurfaceVariant,
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace
+                            if (connected) "Online" else "Offline",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (connected) successColor else cs.onSurfaceVariant
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(if (connected) successBg else cs.surfaceContainerHigh)
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                OutlinedButton(
+                    onClick = {
+                        renameDraft = paired.displayName
+                        showRenameDialog = true
+                    },
+                    shape = RoundedCornerShape(99.dp)
                 ) {
-                    Text(
-                        if (connected) "Online" else "Offline",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (connected) successColor else cs.onSurfaceVariant
-                    )
+                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Rename PC")
                 }
             }
         }

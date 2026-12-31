@@ -143,7 +143,7 @@ fun HomeScreen(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        paired.name,
+                        paired.displayName,
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
                         color = cs.onSurface,
@@ -280,7 +280,7 @@ fun HomeScreen(
             val subtitleParts = buildList {
                 if (pcMedia.artist.isNotBlank()) add(pcMedia.artist)
                 if (pcMedia.app.isNotBlank()) add(pcMedia.app)
-                else add(paired.name)
+                else add(paired.displayName)
             }
             val displaySubtitle = if (hasTrack) subtitleParts.joinToString(" • ") else "Spotify, YouTube, VLC & browsers"
 

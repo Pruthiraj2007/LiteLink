@@ -39,11 +39,11 @@ class QuickClipboardTile : TileService() {
             qsTile?.let { tile ->
                 tile.state = Tile.STATE_ACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "Sent to ${paired.name}"
+                    tile.subtitle = "Sent to ${paired.displayName}"
                 }
                 tile.updateTile()
             }
-            Toast.makeText(this, "Clipboard sent to ${paired.name}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Clipboard sent to ${paired.displayName}", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(this, "Copy text first, then tap again", Toast.LENGTH_SHORT).show()
             refreshTileState()
@@ -63,7 +63,7 @@ class QuickClipboardTile : TileService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = when {
                 paired == null -> "Not paired"
-                connected -> paired.name
+                connected -> paired.displayName
                 else -> "Offline"
             }
         }

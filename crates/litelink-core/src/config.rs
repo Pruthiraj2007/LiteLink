@@ -12,6 +12,8 @@ fn default_theme_mode() -> String {
 pub struct PairedDevice {
     pub device_id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_name: Option<String>,
     pub model: String,
     pub platform: String, // "android" | "ios" | "desktop"
     pub token: String,
@@ -19,6 +21,17 @@ pub struct PairedDevice {
     pub last_seen_unix: u64,
     #[serde(default)]
     pub muted_apps: Vec<String>,
+}
+
+impl PairedDevice {
+    /// Returns the user-assigned nickname if set, otherwise the device's reported name.
+    pub fn display_name(&self) -> &str {
+        self.custom_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.name)
+    }
 }
 
 /// Persisted configuration for LiteLink desktop.

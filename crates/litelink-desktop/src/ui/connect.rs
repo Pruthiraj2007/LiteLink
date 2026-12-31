@@ -302,15 +302,20 @@ impl LiteLinkApp {
             });
         } else {
             let mut to_unpair = None;
+            let mut rename_action: Option<(String, Option<String>)> = None;
+            let mut start_rename: Option<(String, String)> = None;
+            let mut cancel_rename = false;
             for dev in &paired {
                 let is_online = online_ids.iter().any(|id| id == &dev.device_id);
+                let is_editing = self.renaming_device_id.as_deref() == Some(&dev.device_id);
+                let display_name = dev.display_name();
                 squircle_card(pal.bg_card, pal.border, 14.0).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(&dev.name)
+                                    RichText::new(display_name)
                                         .size(14.0)
                                         .strong()
                                         .color(pal.text_primary),
@@ -330,23 +335,71 @@ impl LiteLinkApp {
                                     },
                                 );
                             });
-                            let sub = if dev.model.is_empty() {
+                            let mut sub = if dev.model.is_empty() {
                                 dev.platform.clone()
                             } else {
                                 format!("{} • {}", dev.model, dev.platform)
                             };
+                            if dev.custom_name.is_some() {
+                                sub = format!("{sub} • Original: {}", dev.name);
+                            }
                             ui.label(RichText::new(sub).size(12.0).color(pal.text_muted));
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if danger_btn(ui, pal, "Unpair").clicked() {
                                 to_unpair = Some(dev.device_id.clone());
                             }
+                            if !is_editing && secondary_btn(ui, pal, "Rename").clicked() {
+                                start_rename = Some((dev.device_id.clone(), display_name.to_string()));
+                            }
                         });
                     });
+                    if is_editing {
+                        ui.add_space(SPACE_SM);
+                        ui.horizontal_wrapped(|ui| {
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.rename_device_draft)
+                                    .hint_text(&dev.name)
+                                    .char_limit(48)
+                                    .desired_width(180.0),
+                            );
+                            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if primary_btn(ui, pal, "Save").clicked() || enter {
+                                let trimmed = self.rename_device_draft.trim().to_string();
+                                rename_action = Some((
+                                    dev.device_id.clone(),
+                                    (!trimmed.is_empty()).then_some(trimmed),
+                                ));
+                            }
+                            if dev.custom_name.is_some() && secondary_btn(ui, pal, "Reset").clicked() {
+                                rename_action = Some((dev.device_id.clone(), None));
+                            }
+                            if secondary_btn(ui, pal, "Cancel").clicked() {
+                                cancel_rename = true;
+                            }
+                        });
+                    }
                 });
                 ui.add_space(SPACE_SM);
             }
+            if let Some((id, current)) = start_rename {
+                self.renaming_device_id = Some(id);
+                self.rename_device_draft = current;
+            }
+            if let Some((id, new_name)) = rename_action {
+                self.state.rename_paired_device(&id, new_name);
+                self.renaming_device_id = None;
+                self.rename_device_draft.clear();
+            }
+            if cancel_rename {
+                self.renaming_device_id = None;
+                self.rename_device_draft.clear();
+            }
             if let Some(id) = to_unpair {
+                if self.renaming_device_id.as_deref() == Some(&id) {
+                    self.renaming_device_id = None;
+                    self.rename_device_draft.clear();
+                }
                 self.state.remove_paired_device(&id);
             }
         }

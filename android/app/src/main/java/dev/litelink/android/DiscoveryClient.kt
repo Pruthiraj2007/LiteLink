@@ -277,7 +277,12 @@ object DiscoveryClient {
             saved.deviceId == pc.deviceId &&
             (saved.ip != pc.ip || saved.port != pc.port)
         ) {
-            val updated = saved.copy(ip = pc.ip, port = pc.port, name = pc.name.ifBlank { saved.name })
+            val updated = saved.copy(
+                ip = pc.ip,
+                port = pc.port,
+                name = pc.name.ifBlank { saved.name },
+                customName = saved.customName
+            )
             Prefs.savePairedPc(ctx, updated)
             LiteLinkService.logEvent("PC IP updated to ${pc.ip}:${pc.port}")
             LiteLinkService.notifyPairedPcUpdated(updated)

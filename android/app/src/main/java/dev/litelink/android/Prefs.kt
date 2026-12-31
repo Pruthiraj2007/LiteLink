@@ -9,8 +9,12 @@ data class PairedPc(
     val name: String,
     val ip: String,
     val port: Int,
-    val token: String
-)
+    val token: String,
+    val customName: String? = null
+) {
+    val displayName: String
+        get() = customName?.trim()?.takeIf { it.isNotEmpty() } ?: name
+}
 
 object Prefs {
     private const val PREF_NAME = "litelink_prefs"
@@ -82,13 +86,28 @@ object Prefs {
     }
 
     fun savePairedPc(ctx: Context, pc: PairedPc) {
-        prefs(ctx).edit()
+        val cleanedCustom = pc.customName?.trim()?.replace(Regex("\\s+"), " ")
+            ?.take(MAX_DEVICE_NAME_LEN)
+            ?.takeIf { it.isNotEmpty() }
+        val ed = prefs(ctx).edit()
             .putString("pc_id", pc.deviceId)
             .putString("pc_name", pc.name)
             .putString("pc_ip", pc.ip)
             .putInt("pc_port", pc.port)
             .putString("pc_token", pc.token)
-            .apply()
+        if (cleanedCustom != null) ed.putString("pc_custom_name", cleanedCustom)
+        else ed.remove("pc_custom_name")
+        ed.apply()
+    }
+
+    fun setPairedPcCustomName(ctx: Context, customName: String?): PairedPc? {
+        val current = loadPairedPc(ctx) ?: return null
+        val cleaned = customName?.trim()?.replace(Regex("\\s+"), " ")
+            ?.take(MAX_DEVICE_NAME_LEN)
+            ?.takeIf { it.isNotEmpty() }
+        val updated = current.copy(customName = cleaned)
+        savePairedPc(ctx, updated)
+        return updated
     }
 
     fun loadPairedPc(ctx: Context): PairedPc? {
@@ -102,7 +121,8 @@ object Prefs {
             name = p.getString("pc_name", "LiteLink PC") ?: "LiteLink PC",
             ip = ip,
             port = p.getInt("pc_port", 47890),
-            token = token
+            token = token,
+            customName = p.getString("pc_custom_name", null)?.trim()?.takeIf { it.isNotEmpty() }
         )
     }
 
@@ -110,6 +130,7 @@ object Prefs {
         prefs(ctx).edit()
             .remove("pc_id")
             .remove("pc_name")
+            .remove("pc_custom_name")
             .remove("pc_ip")
             .remove("pc_port")
             .remove("pc_token")

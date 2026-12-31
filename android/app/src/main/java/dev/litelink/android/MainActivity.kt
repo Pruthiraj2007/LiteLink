@@ -633,9 +633,20 @@ class MainActivity : ComponentActivity() {
                                                 onApproved = { newPaired ->
                                                     localPaired = newPaired
                                                     currentTab = AppTab.Home
-                                                    showMessage("Connected to ${newPaired.name}!")
+                                                    showMessage("Connected to ${newPaired.displayName}!")
                                                 },
                                                 onError = showMessage
+                                            )
+                                        }
+                                    },
+                                    onRenamePairedPc = { newName ->
+                                        val updated = Prefs.setPairedPcCustomName(this@MainActivity, newName)
+                                        if (updated != null) {
+                                            localPaired = updated
+                                            LiteLinkService.notifyPairedPcUpdated(updated)
+                                            showMessage(
+                                                if (!updated.customName.isNullOrBlank()) "Renamed PC to \"${updated.displayName}\""
+                                                else "Reset PC name to \"${updated.displayName}\""
                                             )
                                         }
                                     },
