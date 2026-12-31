@@ -578,6 +578,12 @@ impl LiteLinkApp {
                         draw_indeterminate_bar(ui, pal, Vec2::new(w, 9.0));
                     }
                 }
+                ui.add_space(6.0);
+                if pill_small_btn(ui, pal, "Cancel").clicked() {
+                    if let Some(name) = self.state.cancel_transfer(t.id) {
+                        self.state.broadcast(ServerMessage::CancelTransfer { file_name: name });
+                    }
+                }
             } else if let Some(f) = received.first() {
                 ui.horizontal(|ui| {
                     file_type_badge(ui, pal, &f.name);

@@ -27,8 +27,8 @@ use app_info::{apply_firewall_fix, detect_firewall, FirewallStatus, FirewallUpda
 use settings::SettingsTab;
 use theme::{
     apply_theme, draw_indeterminate_bar, draw_logo_mark, draw_theme_toggle_circle,
-    paint_logo_mark, paint_nav_icon_at, pill_progress_bar, primary_btn, secondary_btn, soft_card,
-    status_pill, truncate_middle, NavTab, Palette, THEME_OPTIONS,
+    paint_logo_mark, paint_nav_icon_at, pill_progress_bar, pill_small_btn, primary_btn,
+    secondary_btn, soft_card, status_pill, truncate_middle, NavTab, Palette, THEME_OPTIONS,
 };
 
 const SPLASH_DURATION_SECS: f32 = 0.65;
@@ -818,6 +818,15 @@ impl eframe::App for LiteLinkApp {
                                     .size(11.5)
                                     .monospace()
                                     .color(pal.text_muted),
+                                );
+                            }
+                        }
+                        if pill_small_btn(ui, pal, "Cancel").clicked() {
+                            if let Some(name) = self.state.cancel_transfer(t.id) {
+                                self.state.broadcast(
+                                    litelink_core::protocol::ServerMessage::CancelTransfer {
+                                        file_name: name,
+                                    },
                                 );
                             }
                         }

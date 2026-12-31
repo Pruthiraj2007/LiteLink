@@ -88,6 +88,7 @@ fun HomeScreen(
     onPcMedia: (String) -> Unit,
     onPushClipboard: () -> Unit,
     onSendFile: () -> Unit,
+    onCancelTransfer: () -> Unit,
     onOpenNotifSettings: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
@@ -418,7 +419,7 @@ fun HomeScreen(
     }
 
     // 3. Active Transfer + Synced Clipboard Card (matches Bento Variant 1 Android)
-    activeTransfer?.let { TransferProgressCard(it) }
+    activeTransfer?.let { TransferProgressCard(it, onCancel = onCancelTransfer) }
 
     AiryCard(cornerRadius = 18.dp) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

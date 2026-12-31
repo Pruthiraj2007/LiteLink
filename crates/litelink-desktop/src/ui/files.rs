@@ -119,6 +119,15 @@ impl LiteLinkApp {
                         )
                         .on_hover_text(&t.file_name);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if danger_btn(ui, pal, "Cancel").clicked() {
+                                if let Some(name) = self.state.cancel_transfer(t.id) {
+                                    self.state.broadcast(
+                                        litelink_core::protocol::ServerMessage::CancelTransfer {
+                                            file_name: name,
+                                        },
+                                    );
+                                }
+                            }
                             let detail = match t.total_bytes {
                                 Some(total) if total > 0 => format!(
                                     "{} / {}",

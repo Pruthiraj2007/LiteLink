@@ -56,6 +56,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 data class TransferProgress(
@@ -145,6 +146,7 @@ class LiteLinkService : Service() {
         const val ACTION_MEDIA_PREV = "dev.litelink.android.action.MEDIA_PREV"
         const val ACTION_MEDIA_PLAY_PAUSE = "dev.litelink.android.action.MEDIA_PLAY_PAUSE"
         const val ACTION_MEDIA_NEXT = "dev.litelink.android.action.MEDIA_NEXT"
+        const val ACTION_CANCEL_TRANSFER = "dev.litelink.android.action.CANCEL_TRANSFER"
 
         const val EXTRA_OPEN_ACTION = "litelink_open_action"
         const val OPEN_HOME = "home"
@@ -174,6 +176,15 @@ class LiteLinkService : Service() {
 
         private val _recentEvents = MutableStateFlow<List<String>>(emptyList())
         val recentEvents: StateFlow<List<String>> = _recentEvents
+
+        private val activeHttpCall = AtomicReference<okhttp3.Call?>(null)
+        private val transferCancelled = AtomicBoolean(false)
+
+        fun cancelTransferStatic() {
+            transferCancelled.set(true)
+            activeHttpCall.getAndSet(null)?.cancel()
+            setTransfer(null)
+        }
 
         private val _activeTransfer = MutableStateFlow<TransferProgress?>(null)
         val activeTransfer: StateFlow<TransferProgress?> = _activeTransfer
@@ -285,6 +296,9 @@ class LiteLinkService : Service() {
                     setTransfer(TransferProgress(fileName, "Uploading", 0L, totalSize))
                     ctx.contentResolver.openInputStream(uri)?.use { input ->
                         while (true) {
+                            if (transferCancelled.get()) {
+                                throw java.io.IOException("Transfer cancelled")
+                            }
                             val n = input.read(buf)
                             if (n <= 0) break
                             sink.write(buf, 0, n)
@@ -307,6 +321,7 @@ class LiteLinkService : Service() {
             uri: Uri,
             fileName: String
         ): Result<Unit> = withContext(Dispatchers.IO) {
+            transferCancelled.set(false)
             try {
                 val encoded = URLEncoder.encode(fileName, "UTF-8")
                 val body = streamingFileBody(ctx, uri, fileName)
@@ -315,8 +330,13 @@ class LiteLinkService : Service() {
                     .header("X-LiteLink-Token", pc.token)
                     .put(body)
                     .build()
-                uploadHttp.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
+                val call = uploadHttp.newCall(req)
+                activeHttpCall.set(call)
+                call.execute().use { resp ->
+                    if (transferCancelled.get() || resp.code == 409) {
+                        logEvent("Upload cancelled: $fileName")
+                        Result.failure(IllegalStateException("Transfer cancelled"))
+                    } else if (!resp.isSuccessful) {
                         val err = "Upload failed (HTTP ${resp.code}): $fileName"
                         logEvent(err)
                         Result.failure(IllegalStateException(err))
@@ -326,10 +346,16 @@ class LiteLinkService : Service() {
                     }
                 }
             } catch (t: Throwable) {
-                val err = "Upload failed: ${t.message ?: fileName}"
-                logEvent(err)
-                Result.failure(t)
+                if (transferCancelled.get()) {
+                    logEvent("Upload cancelled: $fileName")
+                    Result.failure(IllegalStateException("Transfer cancelled"))
+                } else {
+                    val err = "Upload failed: ${t.message ?: fileName}"
+                    logEvent(err)
+                    Result.failure(t)
+                }
             } finally {
+                activeHttpCall.set(null)
                 setTransfer(null)
             }
         }
@@ -393,6 +419,7 @@ class LiteLinkService : Service() {
             ACTION_MEDIA_PREV -> sendPcMediaCommand("prev")
             ACTION_MEDIA_PLAY_PAUSE -> sendPcMediaCommand("play_pause")
             ACTION_MEDIA_NEXT -> sendPcMediaCommand("next")
+            ACTION_CANCEL_TRANSFER -> cancelActiveTransfer(notifyPeer = true)
         }
         return if (Prefs.keepRunningInBackground(this)) START_STICKY else START_NOT_STICKY
     }
@@ -524,6 +551,25 @@ class LiteLinkService : Service() {
     fun ringPc() {
         sendJson(JSONObject().apply { put("type", "ring_pc") })
         logEvent("Ringing PC…")
+    }
+
+    fun cancelActiveTransfer(notifyPeer: Boolean = true): Boolean {
+        val current = _activeTransfer.value
+        val wasRunning = current != null || activeHttpCall.get() != null
+        transferCancelled.set(true)
+        activeHttpCall.getAndSet(null)?.cancel()
+        setTransfer(null)
+        if (notifyPeer && current != null) {
+            sendJson(JSONObject().apply {
+                put("type", "cancel_transfer")
+                put("file_name", current.fileName)
+            })
+        }
+        if (current != null) {
+            logEvent(if (notifyPeer) "Cancelled transfer: ${current.fileName}" else "Transfer cancelled by PC: ${current.fileName}")
+        }
+        refreshNotifications()
+        return wasRunning
     }
 
     fun sendPcMediaCommand(action: String) {
@@ -952,6 +998,9 @@ class LiteLinkService : Service() {
                     scope.launch { downloadFile(pc, file.optString("id"), name) }
                 }
             }
+            "cancel_transfer" -> {
+                cancelActiveTransfer(notifyPeer = false)
+            }
             "dismiss_notification" -> {
                 runCatching {
                     NotificationMirrorService.instance?.cancelNotification(msg.optString("id"))
@@ -972,6 +1021,7 @@ class LiteLinkService : Service() {
     }
 
     private fun downloadFile(pc: PairedPc, id: String, name: String) {
+        transferCancelled.set(false)
         val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "download" }
         val req = Request.Builder()
             .url("http://${pc.ip}:${pc.port}/api/files/$id")
@@ -980,7 +1030,9 @@ class LiteLinkService : Service() {
 
         var mediaUri: Uri? = null
         try {
-            uploadHttp.newCall(req).execute().use { resp ->
+            val call = uploadHttp.newCall(req)
+            activeHttpCall.set(call)
+            call.execute().use { resp ->
                 if (!resp.isSuccessful) {
                     logEvent("Download failed (HTTP ${resp.code}): $safeName")
                     return
@@ -1020,6 +1072,9 @@ class LiteLinkService : Service() {
                     outStream.use { out ->
                         var lastReport = 0L
                         while (true) {
+                            if (transferCancelled.get()) {
+                                throw java.io.IOException("Transfer cancelled")
+                            }
                             val n = input.read(buf)
                             if (n <= 0) break
                             out.write(buf, 0, n)
@@ -1046,8 +1101,13 @@ class LiteLinkService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaUri != null) {
                 runCatching { contentResolver.delete(mediaUri!!, null, null) }
             }
-            logEvent("Download error: ${t.message ?: safeName}")
+            if (transferCancelled.get()) {
+                logEvent("Download cancelled: $safeName")
+            } else {
+                logEvent("Download error: ${t.message ?: safeName}")
+            }
         } finally {
+            activeHttpCall.set(null)
             setTransfer(null)
         }
     }
@@ -1497,7 +1557,11 @@ class LiteLinkService : Service() {
             builder.setStyle(Notification.BigTextStyle().bigText(details.joinToString("\n")))
         }
 
-        if (Prefs.notifQuickActions(this)) {
+        if (transfer != null) {
+            builder.addAction(
+                makeAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", serviceActionIntent(ACTION_CANCEL_TRANSFER, 108))
+            )
+        } else if (Prefs.notifQuickActions(this)) {
             when {
                 paired == null -> {
                     builder.addAction(

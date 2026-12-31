@@ -41,11 +41,12 @@ fun FilesScreen(
     onPushClipboard: () -> Unit,
     onGoConnect: () -> Unit,
     onCopyClip: (String) -> Unit,
-    onClearClip: () -> Unit
+    onClearClip: () -> Unit,
+    onCancelTransfer: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
 
-    activeTransfer?.let { TransferProgressCard(it) }
+    activeTransfer?.let { TransferProgressCard(it, onCancel = onCancelTransfer) }
 
     AiryCard(cornerRadius = 20.dp) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

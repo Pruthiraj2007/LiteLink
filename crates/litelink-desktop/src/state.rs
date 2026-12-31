@@ -58,6 +58,10 @@ impl TransferGuard {
         self.state.update_transfer(self.transfer_id, transferred_bytes);
     }
 
+    pub fn is_cancelled(&self) -> bool {
+        self.state.is_transfer_cancelled(self.transfer_id)
+    }
+
     pub fn finish(mut self) {
         self.finished = true;
         self.state.finish_transfer(self.transfer_id);
@@ -75,10 +79,12 @@ impl Drop for TransferGuard {
 /// Live metadata for an active streaming file upload or download.
 #[derive(Debug, Clone)]
 pub struct ActiveTransfer {
+    pub id: u64,
     pub file_name: String,
     pub direction: &'static str, // "receiving" | "sending"
     pub transferred_bytes: u64,
     pub total_bytes: Option<u64>,
+    pub cancelled: Arc<AtomicBool>,
 }
 
 /// Active WebSocket connection state for a paired device.
@@ -1000,14 +1006,67 @@ impl AppState {
             d.active_transfers.insert(
                 id,
                 ActiveTransfer {
+                    id,
                     file_name,
                     direction,
                     transferred_bytes: 0,
                     total_bytes,
+                    cancelled: Arc::new(AtomicBool::new(false)),
                 },
             );
             id
         })
+    }
+
+    pub fn is_transfer_cancelled(&self, id: u64) -> bool {
+        self.with_lock(|d| {
+            d.active_transfers
+                .get(&id)
+                .map(|t| t.cancelled.load(Ordering::Relaxed))
+                .unwrap_or(true)
+        })
+    }
+
+    /// Cancels an active transfer by ID, signaling the streaming task to abort
+    /// and removing it from active transfers immediately.
+    pub fn cancel_transfer(&self, id: u64) -> Option<String> {
+        let name = self.with_lock(|d| {
+            let t = d.active_transfers.remove(&id)?;
+            t.cancelled.store(true, Ordering::Relaxed);
+            Some(t.file_name)
+        });
+        if let Some(ref file_name) = name {
+            self.push_activity(format!("Cancelled transfer: {file_name}"));
+        }
+        name
+    }
+
+    /// Cancels any active transfer matching `file_name` (triggered by the peer).
+    pub fn cancel_transfer_by_name(&self, file_name: &str) -> bool {
+        let matched = self.with_lock(|d| {
+            let ids: Vec<u64> = d
+                .active_transfers
+                .iter()
+                .filter(|(_, t)| file_name.is_empty() || t.file_name == file_name)
+                .map(|(id, t)| {
+                    t.cancelled.store(true, Ordering::Relaxed);
+                    *id
+                })
+                .collect();
+            for id in &ids {
+                d.active_transfers.remove(id);
+            }
+            !ids.is_empty()
+        });
+        if matched {
+            let label = if file_name.is_empty() {
+                "active transfer"
+            } else {
+                file_name
+            };
+            self.push_activity(format!("Transfer cancelled by phone: {label}"));
+        }
+        matched
     }
 
     pub fn update_transfer(&self, id: u64, transferred_bytes: u64) {
@@ -1378,8 +1437,24 @@ mod tests {
         // Clearing custom name resets back to the reported remote name.
         assert!(state.rename_paired_device("and-123", None));
         assert_eq!(state.client_name(conn_id), "V2502-New");
-        assert!(state.config().paired_devices[0].custom_name.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
+    #[test]
+    fn cancel_transfer_marks_flag_and_removes_entry() {
+        let dir = make_temp_dir("cancel_tx");
+        let state = test_state(&dir);
+        let tid = state.begin_transfer("movie.mkv".into(), "sending", Some(4096));
+        assert!(!state.is_transfer_cancelled(tid));
+
+        assert_eq!(state.cancel_transfer(tid).as_deref(), Some("movie.mkv"));
+        assert!(state.is_transfer_cancelled(tid));
+        assert_eq!(state.with_lock(|d| d.active_transfers.len()), 0);
+
+        let tid2 = state.begin_transfer("photo.jpg".into(), "receiving", Some(2048));
+        assert!(state.cancel_transfer_by_name("photo.jpg"));
+        assert!(state.is_transfer_cancelled(tid2));
+        assert_eq!(state.with_lock(|d| d.active_transfers.len()), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

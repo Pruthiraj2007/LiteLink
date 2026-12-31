@@ -100,6 +100,9 @@ pub enum ServerMessage {
     FileReceived {
         file: ReceivedFileInfo,
     },
+    CancelTransfer {
+        file_name: String,
+    },
     DismissNotification {
         id: String,
     },
@@ -170,6 +173,9 @@ pub enum ClientMessage {
         id: String,
     },
     RingPc,
+    CancelTransfer {
+        file_name: String,
+    },
     PcMediaCommand {
         action: String, // "play_pause" | "next" | "prev" | "vol_up" | "vol_down" | "mute"
     },

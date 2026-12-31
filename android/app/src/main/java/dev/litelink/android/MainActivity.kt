@@ -595,6 +595,11 @@ class MainActivity : ComponentActivity() {
                                         showMessage(if (ok) "Clipboard sent to PC!" else "Copy text first (or connect to PC)")
                                     },
                                     onSendFile = { filePicker.launch(arrayOf("*/*")) },
+                                    onCancelTransfer = {
+                                        val ok = LiteLinkService.activeInstance?.cancelActiveTransfer(notifyPeer = true) == true
+                                        if (!ok) LiteLinkService.cancelTransferStatic()
+                                        showMessage("File transfer cancelled")
+                                    },
                                     onOpenNotifSettings = openNotifSettings
                                 )
 
@@ -738,7 +743,12 @@ class MainActivity : ComponentActivity() {
                                         cm?.setPrimaryClip(ClipData.newPlainText("LiteLink", text))
                                         showMessage("Copied to clipboard!")
                                     },
-                                    onClearClip = { LiteLinkService.clearClipboardHistory() }
+                                    onClearClip = { LiteLinkService.clearClipboardHistory() },
+                                    onCancelTransfer = {
+                                        val ok = LiteLinkService.activeInstance?.cancelActiveTransfer(notifyPeer = true) == true
+                                        if (!ok) LiteLinkService.cancelTransferStatic()
+                                        showMessage("File transfer cancelled")
+                                    }
                                 )
 
                                 AppTab.Settings -> SettingsScreen(

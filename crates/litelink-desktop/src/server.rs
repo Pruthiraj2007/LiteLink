@@ -374,8 +374,26 @@ async fn download_file_handler(
     let body = Body::from_stream(futures_util::stream::unfold(
         (Box::pin(stream), guard, sent_bytes),
         |(mut inner, guard, mut sent)| async move {
+            if guard.is_cancelled() {
+                return Some((
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "Transfer cancelled",
+                    )),
+                    (inner, guard, sent),
+                ));
+            }
             match inner.next().await {
                 Some(item) => {
+                    if guard.is_cancelled() {
+                        return Some((
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::Interrupted,
+                                "Transfer cancelled",
+                            )),
+                            (inner, guard, sent),
+                        ));
+                    }
                     if let Ok(ref chunk) = item {
                         sent += chunk.len() as u64;
                         guard.update(sent);
@@ -455,6 +473,11 @@ async fn upload_file_handler(
     let mut written: u64 = 0;
 
     while let Some(chunk_res) = stream.next().await {
+        if guard.is_cancelled() {
+            drop(writer);
+            let _ = tokio::fs::remove_file(&dest_path).await;
+            return (StatusCode::CONFLICT, "Transfer cancelled").into_response();
+        }
         let chunk = match chunk_res {
             Ok(c) => c,
             Err(err) => {
@@ -479,6 +502,12 @@ async fn upload_file_handler(
         }
         written += chunk.len() as u64;
         guard.update(written);
+    }
+
+    if guard.is_cancelled() {
+        drop(writer);
+        let _ = tokio::fs::remove_file(&dest_path).await;
+        return (StatusCode::CONFLICT, "Transfer cancelled").into_response();
     }
 
     if let Err(err) = writer.flush().await {
@@ -712,6 +741,9 @@ async fn handle_ws_client(
                                     if state.config().show_toast_notifications {
                                         show_windows_toast(&format!("Ring from {who}"), "Your phone is ringing this PC.");
                                     }
+                                }
+                                ClientMessage::CancelTransfer { file_name } => {
+                                    state.cancel_transfer_by_name(&file_name);
                                 }
                                 ClientMessage::PcMediaCommand { action } => {
                                     handle_pc_media_command(&action);
