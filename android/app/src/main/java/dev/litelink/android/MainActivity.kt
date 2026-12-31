@@ -102,15 +102,30 @@ private enum class AppTab(val label: String, val icon: ImageVector) {
 }
 
 class MainActivity : ComponentActivity() {
+    private val pendingNavAction = mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(LiteLinkService.EXTRA_OPEN_ACTION)?.let {
+            pendingNavAction.value = it
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         LiteLinkService.start(this)
+        intent?.getStringExtra(LiteLinkService.EXTRA_OPEN_ACTION)?.let {
+            pendingNavAction.value = it
+        }
 
         setContent {
             var themeMode by remember { mutableStateOf(Prefs.themeMode(this)) }
             val darkTheme = !isLightTheme(themeMode)
             var keepBg by remember { mutableStateOf(Prefs.keepRunningInBackground(this)) }
+            var notifQuickActions by remember { mutableStateOf(Prefs.notifQuickActions(this)) }
+            var notifMediaControls by remember { mutableStateOf(Prefs.notifMediaControls(this)) }
             var deviceName by remember { mutableStateOf(Prefs.deviceName(this)) }
             var hasCustomName by remember { mutableStateOf(Prefs.hasCustomDeviceName(this)) }
 
@@ -290,6 +305,27 @@ class MainActivity : ComponentActivity() {
                         Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
                         "Open Battery settings manually and set LiteLink to Unrestricted"
                     )
+                }
+            }
+
+            LaunchedEffect(pendingNavAction.value, showSplash, showWelcome) {
+                val action = pendingNavAction.value ?: return@LaunchedEffect
+                if (showSplash || showWelcome) return@LaunchedEffect
+                pendingNavAction.value = null
+                showAbout = false
+                when (action) {
+                    LiteLinkService.OPEN_HOME -> currentTab = AppTab.Home
+                    LiteLinkService.OPEN_CONNECT -> currentTab = AppTab.Connect
+                    LiteLinkService.OPEN_FILES -> currentTab = AppTab.Files
+                    LiteLinkService.OPEN_SEND_FILE -> {
+                        if (paired != null) {
+                            currentTab = AppTab.Files
+                            filePicker.launch(arrayOf("*/*"))
+                        } else {
+                            currentTab = AppTab.Connect
+                            showMessage("Pair a PC first to send files")
+                        }
+                    }
                 }
             }
 
@@ -711,6 +747,8 @@ class MainActivity : ComponentActivity() {
                                     deviceName = deviceName,
                                     hasCustomName = hasCustomName,
                                     notifGranted = notifGranted,
+                                    notifQuickActions = notifQuickActions,
+                                    notifMediaControls = notifMediaControls,
                                     batteryUnrestricted = batteryUnrestricted,
                                     hasPairedPc = paired != null,
                                     updateState = updateState,
@@ -718,6 +756,16 @@ class MainActivity : ComponentActivity() {
                                     onSelectTheme = { next ->
                                         themeMode = next
                                         Prefs.setThemeMode(this@MainActivity, next)
+                                    },
+                                    onToggleNotifQuickActions = { enabled ->
+                                        notifQuickActions = enabled
+                                        Prefs.setNotifQuickActions(this@MainActivity, enabled)
+                                        LiteLinkService.activeInstance?.refreshNotifications()
+                                    },
+                                    onToggleNotifMediaControls = { enabled ->
+                                        notifMediaControls = enabled
+                                        Prefs.setNotifMediaControls(this@MainActivity, enabled)
+                                        LiteLinkService.activeInstance?.refreshNotifications()
                                     },
                                     onToggleKeepBg = { enabled ->
                                         keepBg = enabled

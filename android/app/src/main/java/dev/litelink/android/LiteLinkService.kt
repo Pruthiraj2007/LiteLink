@@ -4,6 +4,7 @@ import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -12,6 +13,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.media.RingtoneManager
 import android.net.Uri
@@ -123,9 +125,32 @@ class LiteLinkService : Service() {
     @Volatile
     private var savedMusicVolume: Int = -1
 
+    @Volatile
+    private var lastStatusText: String = "Ready — searching for your PC"
+
+    @Volatile
+    private var lastTransferNotifMs: Long = 0L
+
     companion object {
         private const val CHANNEL_ID = "litelink_sync"
+        private const val MEDIA_CHANNEL_ID = "litelink_pc_media"
+        private const val GROUP_KEY = "litelink_control_hub"
         private const val NOTIF_ID = 1001
+        private const val MEDIA_NOTIF_ID = 1002
+
+        const val ACTION_PUSH_CLIPBOARD = "dev.litelink.android.action.PUSH_CLIPBOARD"
+        const val ACTION_RING_PC = "dev.litelink.android.action.RING_PC"
+        const val ACTION_RECONNECT = "dev.litelink.android.action.RECONNECT"
+        const val ACTION_REFRESH = "dev.litelink.android.action.REFRESH"
+        const val ACTION_MEDIA_PREV = "dev.litelink.android.action.MEDIA_PREV"
+        const val ACTION_MEDIA_PLAY_PAUSE = "dev.litelink.android.action.MEDIA_PLAY_PAUSE"
+        const val ACTION_MEDIA_NEXT = "dev.litelink.android.action.MEDIA_NEXT"
+
+        const val EXTRA_OPEN_ACTION = "litelink_open_action"
+        const val OPEN_HOME = "home"
+        const val OPEN_CONNECT = "connect"
+        const val OPEN_FILES = "files"
+        const val OPEN_SEND_FILE = "send_file"
 
         /** Shared client for large file uploads/downloads with longer timeouts. */
         val uploadHttp: OkHttpClient = OkHttpClient.Builder()
@@ -195,6 +220,7 @@ class LiteLinkService : Service() {
 
         fun setTransfer(progress: TransferProgress?) {
             _activeTransfer.value = progress
+            activeInstance?.onTransferUpdated(progress)
         }
 
         fun notifyPairedPcUpdated(pc: PairedPc?) {
@@ -205,11 +231,14 @@ class LiteLinkService : Service() {
                 val connectionChanged = prev == null || prev.ip != pc.ip || prev.port != pc.port || prev.token != pc.token
                 if (connectionChanged) {
                     activeInstance?.reconnectNow()
+                } else {
+                    activeInstance?.refreshNotifications()
                 }
             } else {
                 _connected.value = false
                 _pcBattery.value = null
                 _pcMedia.value = PcMediaInfo()
+                activeInstance?.refreshNotifications()
             }
         }
 
@@ -348,6 +377,23 @@ class LiteLinkService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         _pairedPc.value = Prefs.loadPairedPc(this)
         _pairedPcInitialized.value = true
+        when (intent?.action) {
+            ACTION_RING_PC -> {
+                ringPc()
+                refreshNotifications()
+            }
+            ACTION_RECONNECT -> {
+                reconnectNow()
+                refreshNotifications()
+            }
+            ACTION_REFRESH -> {
+                checkConnectionNow()
+                refreshNotifications()
+            }
+            ACTION_MEDIA_PREV -> sendPcMediaCommand("prev")
+            ACTION_MEDIA_PLAY_PAUSE -> sendPcMediaCommand("play_pause")
+            ACTION_MEDIA_NEXT -> sendPcMediaCommand("next")
+        }
         return if (Prefs.keepRunningInBackground(this)) START_STICKY else START_NOT_STICKY
     }
 
@@ -355,6 +401,7 @@ class LiteLinkService : Service() {
         if (!Prefs.keepRunningInBackground(this)) {
             closeWebSocket("App closed")
             releaseWifiLock()
+            cancelMediaNotification()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -375,6 +422,7 @@ class LiteLinkService : Service() {
         _connected.value = false
         closeWebSocket("Service stopped")
         releaseWifiLock()
+        cancelMediaNotification()
         scope.cancel()
         super.onDestroy()
     }
@@ -617,6 +665,7 @@ class LiteLinkService : Service() {
             recordClipboardItem(text, "Phone")
             logEvent("Sent clipboard (${text.take(28)}${if (text.length > 28) "…" else ""})")
         }
+        refreshNotifications()
         return true
     }
 
@@ -844,6 +893,7 @@ class LiteLinkService : Service() {
                     logEvent("Pairing was revoked on PC")
                 } else {
                     _lastError.value = "Cannot reach ${pc.ip}:${pc.port} — check same Wi-Fi & Private network"
+                    updateStatus("Reconnecting to ${pc.displayName}…")
                 }
             }
         }
@@ -862,6 +912,7 @@ class LiteLinkService : Service() {
                     isCharging = msg.optBoolean("is_charging", false),
                     onAcPower = msg.optBoolean("on_ac_power", true)
                 )
+                refreshNotifications()
             }
             "pc_media_update" -> {
                 _pcMedia.value = PcMediaInfo(
@@ -870,6 +921,7 @@ class LiteLinkService : Service() {
                     app = msg.optString("app", ""),
                     playing = msg.optBoolean("playing", false)
                 )
+                refreshNotifications()
             }
             "clipboard_update" -> {
                 if (msg.optString("source") != Prefs.deviceName(this)) {
@@ -889,6 +941,7 @@ class LiteLinkService : Service() {
                     }
                     recordClipboardItem(text, msg.optString("source", "PC"))
                     logEvent("Clipboard from PC: ${text.take(28)}")
+                    refreshNotifications()
                 }
             }
             "file_offered" -> {
@@ -1237,22 +1290,250 @@ class LiteLinkService : Service() {
 
     private fun ensureChannel() {
         val nm = getSystemService(NotificationManager::class.java)
-        val ch = NotificationChannel(CHANNEL_ID, "LiteLink Sync", NotificationManager.IMPORTANCE_LOW)
-        nm.createNotificationChannel(ch)
+        val syncCh = NotificationChannel(CHANNEL_ID, "LiteLink Sync & Quick Hub", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "Persistent connection status, transfer progress, and quick controls"
+            setShowBadge(false)
+        }
+        val mediaCh = NotificationChannel(MEDIA_CHANNEL_ID, "PC Media Remote", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "Playback controls shown automatically when your PC plays media"
+            setShowBadge(false)
+        }
+        nm.createNotificationChannel(syncCh)
+        nm.createNotificationChannel(mediaCh)
     }
 
-    private fun buildStatusNotification(text: String): Notification =
-        Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("LiteLink")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setOngoing(true)
+    private fun appLabel(): String = runCatching {
+        applicationInfo.loadLabel(packageManager).toString()
+    }.getOrDefault("LiteLink")
+
+    private fun openAppIntent(openAction: String, requestCode: Int): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_ACTION, openAction)
+        }
+        return PendingIntent.getActivity(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun serviceActionIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(this, LiteLinkService::class.java).apply {
+            this.action = action
+        }
+        return PendingIntent.getService(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun pushClipActionIntent(requestCode: Int): PendingIntent {
+        val intent = Intent(this, NotificationActionActivity::class.java).apply {
+            action = ACTION_PUSH_CLIPBOARD
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        }
+        return PendingIntent.getActivity(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun makeAction(iconRes: Int, label: String, pi: PendingIntent): Notification.Action =
+        Notification.Action.Builder(Icon.createWithResource(this, iconRes), label, pi).build()
+
+    private fun onTransferUpdated(progress: TransferProgress?) {
+        val now = System.currentTimeMillis()
+        if (progress != null && progress.totalBytes > 0 && progress.transferredBytes < progress.totalBytes) {
+            if (now - lastTransferNotifMs < 400L) return
+        }
+        lastTransferNotifMs = now
+        refreshNotifications()
+    }
+
+    fun refreshNotifications() {
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.notify(NOTIF_ID, buildStatusNotification(lastStatusText))
+            updateMediaNotification(nm)
+        }
+    }
+
+    private fun cancelMediaNotification() {
+        runCatching {
+            getSystemService(NotificationManager::class.java).cancel(MEDIA_NOTIF_ID)
+        }
+    }
+
+    private fun updateMediaNotification(nm: NotificationManager) {
+        val media = _pcMedia.value
+        val paired = _pairedPc.value
+        val isConnected = _connected.value
+        if (!Prefs.notifMediaControls(this) || paired == null || !isConnected || media.title.isBlank()) {
+            nm.cancel(MEDIA_NOTIF_ID)
+            return
+        }
+
+        val subtitle = listOf(media.artist, media.app)
+            .filter { it.isNotBlank() }
+            .joinToString(" • ")
+            .ifBlank { paired.displayName }
+
+        val playPauseIcon = if (media.playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        val playPauseLabel = if (media.playing) "Pause" else "Play"
+
+        val notif = Notification.Builder(this, MEDIA_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(media.title)
+            .setContentText(subtitle)
+            .setSubText("PC Media • ${paired.displayName}")
+            .setGroup(GROUP_KEY)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openAppIntent(OPEN_HOME, 200))
+            .addAction(makeAction(android.R.drawable.ic_media_previous, "Prev", serviceActionIntent(ACTION_MEDIA_PREV, 201)))
+            .addAction(makeAction(playPauseIcon, playPauseLabel, serviceActionIntent(ACTION_MEDIA_PLAY_PAUSE, 202)))
+            .addAction(makeAction(android.R.drawable.ic_media_next, "Next", serviceActionIntent(ACTION_MEDIA_NEXT, 203)))
+            .setStyle(Notification.BigTextStyle().bigText("$subtitle\nTap Prev / $playPauseLabel / Next to control ${paired.displayName}"))
             .build()
 
-    private fun updateStatus(text: String) {
-        runCatching {
-            getSystemService(NotificationManager::class.java)
-                .notify(NOTIF_ID, buildStatusNotification(text))
+        nm.notify(MEDIA_NOTIF_ID, notif)
+    }
+
+    private fun buildStatusNotification(text: String): Notification {
+        lastStatusText = text
+        val paired = _pairedPc.value
+        val isConnected = _connected.value
+        val transfer = _activeTransfer.value
+        val pcBat = _pcBattery.value
+        val phoneBat = _phoneBattery.value
+        val media = _pcMedia.value
+        val lastClip = _clipboardHistory.value.firstOrNull()
+        val label = appLabel()
+
+        val title = when {
+            transfer != null -> "${transfer.direction} ${transfer.fileName}"
+            paired == null -> "$label • Not paired"
+            isConnected -> {
+                val batSuffix = pcBat?.percent?.let { " • PC $it%" }.orEmpty()
+                "$label • ${paired.displayName}$batSuffix"
+            }
+            else -> "$label • Offline"
         }
+
+        val compactText = when {
+            transfer != null && transfer.totalBytes > 0 -> {
+                val pct = (transfer.percent * 100f).toInt().coerceIn(0, 100)
+                "$pct% complete"
+            }
+            transfer != null -> "Transferring…"
+            paired == null -> "Tap Pair PC to connect over Wi-Fi"
+            isConnected && media.title.isNotBlank() -> {
+                val appPart = if (media.app.isNotBlank()) " • ${media.app}" else ""
+                "♪ ${media.title}$appPart"
+            }
+            isConnected -> {
+                val pcState = when {
+                    pcBat?.isCharging == true -> "PC Charging"
+                    pcBat?.onAcPower == true -> "PC on AC"
+                    else -> "Ready"
+                }
+                "Connected • $pcState"
+            }
+            else -> text
+        }
+
+        val openTarget = if (paired == null) OPEN_CONNECT else OPEN_HOME
+        val builder = Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(compactText)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setGroup(GROUP_KEY)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setContentIntent(openAppIntent(openTarget, 100))
+
+        if (transfer != null) {
+            if (transfer.totalBytes > 0) {
+                val pct = (transfer.percent * 100f).toInt().coerceIn(0, 100)
+                builder.setProgress(100, pct, false)
+            } else {
+                builder.setProgress(100, 0, true)
+            }
+        }
+
+        val details = buildList {
+            if (paired != null) {
+                val pcState = if (isConnected) "Online (${paired.ip}:${paired.port})" else "Offline — $text"
+                add("PC: ${paired.displayName} — $pcState")
+            }
+            if (isConnected && pcBat?.percent != null) {
+                val charge = if (pcBat.isCharging) "Charging" else if (pcBat.onAcPower) "AC" else "Battery"
+                add("PC Battery: ${pcBat.percent}% ($charge)")
+            }
+            if (phoneBat.percent >= 0) {
+                val speed = when {
+                    !phoneBat.isCharging -> "On Battery"
+                    phoneBat.chargingSpeed == "fast" -> "Fast Charging"
+                    else -> "Charging"
+                }
+                val watt = phoneBat.watts?.takeIf { it >= 1f }?.let { " • ${it.toInt()}W" }.orEmpty()
+                add("Phone Battery: ${phoneBat.percent}% ($speed$watt)")
+            }
+            if (isConnected && media.title.isNotBlank()) {
+                val artistPart = if (media.artist.isNotBlank()) " — ${media.artist}" else ""
+                add("Now Playing: ${media.title}$artistPart")
+            }
+            if (lastClip != null) {
+                val preview = lastClip.text.replace(Regex("\\s+"), " ").take(56)
+                add("Clipboard (${lastClip.source}): $preview")
+            }
+        }
+        if (details.isNotEmpty()) {
+            builder.setStyle(Notification.BigTextStyle().bigText(details.joinToString("\n")))
+        }
+
+        if (Prefs.notifQuickActions(this)) {
+            when {
+                paired == null -> {
+                    builder.addAction(
+                        makeAction(android.R.drawable.ic_menu_add, "Pair PC", openAppIntent(OPEN_CONNECT, 104))
+                    )
+                }
+                isConnected -> {
+                    builder.addAction(
+                        makeAction(android.R.drawable.ic_menu_edit, "Push Clip", pushClipActionIntent(101))
+                    )
+                    builder.addAction(
+                        makeAction(android.R.drawable.ic_menu_upload, "Send File", openAppIntent(OPEN_SEND_FILE, 102))
+                    )
+                    builder.addAction(
+                        makeAction(android.R.drawable.ic_lock_idle_alarm, "Ring PC", serviceActionIntent(ACTION_RING_PC, 103))
+                    )
+                }
+                else -> {
+                    builder.addAction(
+                        makeAction(android.R.drawable.stat_notify_sync, "Reconnect", serviceActionIntent(ACTION_RECONNECT, 105))
+                    )
+                    builder.addAction(
+                        makeAction(android.R.drawable.ic_menu_add, "Connect", openAppIntent(OPEN_CONNECT, 106))
+                    )
+                    builder.addAction(
+                        makeAction(android.R.drawable.ic_popup_sync, "Refresh", serviceActionIntent(ACTION_REFRESH, 107))
+                    )
+                }
+            }
+        }
+
+        return builder.build()
+    }
+
+    private fun updateStatus(text: String) {
+        lastStatusText = text
+        refreshNotifications()
     }
 }

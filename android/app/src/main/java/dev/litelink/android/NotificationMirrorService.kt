@@ -74,6 +74,10 @@ class NotificationMirrorService : NotificationListenerService() {
                         controller.adjustVolume(AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
                         true
                     }
+                    "mute" -> {
+                        controller.adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
+                        true
+                    }
                     else -> {
                         val key = when (action) {
                             "play_pause" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE

@@ -36,11 +36,15 @@ fun SettingsScreen(
     deviceName: String,
     hasCustomName: Boolean,
     notifGranted: Boolean,
+    notifQuickActions: Boolean,
+    notifMediaControls: Boolean,
     batteryUnrestricted: Boolean,
     hasPairedPc: Boolean,
     updateState: AndroidUpdateState,
     mirroredNotifs: List<MirroredNotifItem>,
     onSelectTheme: (String) -> Unit,
+    onToggleNotifQuickActions: (Boolean) -> Unit,
+    onToggleNotifMediaControls: (Boolean) -> Unit,
     onToggleKeepBg: (Boolean) -> Unit,
     onSaveDeviceName: (String) -> Unit,
     onResetDeviceName: () -> Unit,
@@ -103,8 +107,12 @@ fun SettingsScreen(
 
         SettingsTab.Notifications -> NotificationsSection(
             notifGranted = notifGranted,
+            notifQuickActions = notifQuickActions,
+            notifMediaControls = notifMediaControls,
             hasPairedPc = hasPairedPc,
             mirroredNotifs = mirroredNotifs,
+            onToggleNotifQuickActions = onToggleNotifQuickActions,
+            onToggleNotifMediaControls = onToggleNotifMediaControls,
             onOpenNotifSettings = onOpenNotifSettings,
             onOpenAppDetails = onOpenAppDetails,
             onSendTestNotif = onSendTestNotif

@@ -266,13 +266,54 @@ fun DeviceSection(
 @Composable
 fun NotificationsSection(
     notifGranted: Boolean,
+    notifQuickActions: Boolean,
+    notifMediaControls: Boolean,
     hasPairedPc: Boolean,
     mirroredNotifs: List<MirroredNotifItem>,
+    onToggleNotifQuickActions: (Boolean) -> Unit,
+    onToggleNotifMediaControls: (Boolean) -> Unit,
     onOpenNotifSettings: () -> Unit,
     onOpenAppDetails: () -> Unit,
     onSendTestNotif: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    AiryCard(cornerRadius = 18.dp) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Notification Center Hub", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = cs.onSurface)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Quick Actions in Shade", fontWeight = FontWeight.Medium, color = cs.onSurface)
+                    Text(
+                        "Show Push Clip, Send File & Ring PC with live PC/battery status",
+                        fontSize = 12.sp,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+                Switch(checked = notifQuickActions, onCheckedChange = onToggleNotifQuickActions)
+            }
+            HorizontalDivider(color = cs.outlineVariant)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("PC Media Controls Card", fontWeight = FontWeight.Medium, color = cs.onSurface)
+                    Text(
+                        "Show Prev, Play/Pause & Next when your PC is playing media",
+                        fontSize = 12.sp,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+                Switch(checked = notifMediaControls, onCheckedChange = onToggleNotifMediaControls)
+            }
+        }
+    }
+
     AiryCard(cornerRadius = 18.dp) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -379,7 +420,8 @@ fun SyncSection(
     }
 
     if (Build.VERSION.SDK_INT >= 35) {
-        val adbCmd = "adb shell cmd appops set dev.litelink.android CONTROL_AUDIO allow && adb shell cmd appops set dev.litelink.android CONTROL_AUDIO_PARTIAL allow"
+        val pkg = BuildConfig.APPLICATION_ID
+        val adbCmd = "adb shell cmd appops set $pkg CONTROL_AUDIO allow && adb shell cmd appops set $pkg CONTROL_AUDIO_PARTIAL allow"
         AiryCard(cornerRadius = 18.dp) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Background Volume Control (Android 16+)", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = cs.onSurface)

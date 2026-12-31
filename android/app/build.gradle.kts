@@ -23,6 +23,7 @@ android {
         targetSdk = 35
         versionCode = 14
         versionName = "1.0.13"
+        manifestPlaceholders["appLabel"] = "LiteLink"
     }
 
     signingConfigs {
@@ -50,6 +51,13 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        create("beta") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".beta"
+            versionNameSuffix = "-beta"
+            manifestPlaceholders["appLabel"] = "LiteLink Beta"
+            matchingFallbacks += listOf("debug")
         }
     }
 

@@ -85,6 +85,20 @@ object Prefs {
         prefs(ctx).edit().putBoolean("keep_running_bg", enabled).apply()
     }
 
+    fun notifQuickActions(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("notif_quick_actions", true)
+
+    fun setNotifQuickActions(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("notif_quick_actions", enabled).apply()
+    }
+
+    fun notifMediaControls(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("notif_media_controls", true)
+
+    fun setNotifMediaControls(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("notif_media_controls", enabled).apply()
+    }
+
     fun savePairedPc(ctx: Context, pc: PairedPc) {
         val cleanedCustom = pc.customName?.trim()?.replace(Regex("\\s+"), " ")
             ?.take(MAX_DEVICE_NAME_LEN)
