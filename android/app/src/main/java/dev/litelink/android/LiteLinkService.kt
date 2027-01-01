@@ -13,7 +13,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.drawable.Icon
+import dev.litelink.android.core.BatteryStyle
+import dev.litelink.android.core.PcBatteryRenderer
 import android.media.AudioManager
 import android.media.RingtoneManager
 import android.net.Uri
@@ -1513,7 +1516,19 @@ class LiteLinkService : Service() {
                 builder.setProgress(100, 0, true)
             }
             paired != null && isConnected && pcBat?.percent != null -> {
-                builder.setProgress(100, pcBat.percent.coerceIn(0, 100), false)
+                val batStyle = BatteryStyle.fromId(Prefs.batteryStyle(this))
+                if (batStyle == BatteryStyle.Bar) {
+                    builder.setProgress(100, pcBat.percent.coerceIn(0, 100), false)
+                } else {
+                    val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                        Configuration.UI_MODE_NIGHT_YES
+                    PcBatteryRenderer.renderNotificationBitmap(
+                        style = batStyle,
+                        percent = pcBat.percent,
+                        isCharging = pcBat.isCharging,
+                        isDark = isDark
+                    )?.let { bmp -> builder.setLargeIcon(bmp) }
+                }
             }
         }
 

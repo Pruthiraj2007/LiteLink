@@ -99,6 +99,13 @@ object Prefs {
         prefs(ctx).edit().putBoolean("notif_media_controls", enabled).apply()
     }
 
+    fun batteryStyle(ctx: Context): String =
+        prefs(ctx).getString("pc_battery_style", "bar") ?: "bar"
+
+    fun setBatteryStyle(ctx: Context, style: String) {
+        prefs(ctx).edit().putString("pc_battery_style", style).apply()
+    }
+
     fun savePairedPc(ctx: Context, pc: PairedPc) {
         val cleanedCustom = pc.customName?.trim()?.replace(Regex("\\s+"), " ")
             ?.take(MAX_DEVICE_NAME_LEN)

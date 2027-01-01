@@ -62,7 +62,9 @@ import dev.litelink.android.PcBatteryInfo
 import dev.litelink.android.PcMediaInfo
 import dev.litelink.android.PhoneBatteryInfo
 import dev.litelink.android.TransferProgress
+import dev.litelink.android.core.BatteryStyle
 import dev.litelink.android.ui.common.AiryCard
+import dev.litelink.android.ui.common.PcBatteryIndicator
 import dev.litelink.android.ui.common.TransferProgressCard
 
 @Composable
@@ -74,6 +76,7 @@ fun HomeScreen(
     activeTransfer: TransferProgress?,
     phoneBattery: PhoneBatteryInfo,
     pcBattery: PcBatteryInfo?,
+    batteryStyle: String,
     pcMedia: PcMediaInfo,
     latestClipboard: ClipboardItem?,
     mirroredNotifs: List<MirroredNotifItem>,
@@ -209,32 +212,12 @@ fun HomeScreen(
             }
 
             pcBattery?.percent?.let { pct ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        if (pcBattery.isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
-                        contentDescription = null,
-                        tint = if (pcBattery.isCharging) successColor else cs.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    LinearProgressIndicator(
-                        progress = { (pct / 100f).coerceIn(0f, 1f) },
-                        color = if (pcBattery.isCharging) successColor else cs.primary,
-                        trackColor = cs.surfaceContainerHighest,
-                        gapSize = 0.dp,
-                        drawStopIndicator = {},
-                        modifier = Modifier.weight(1f).height(7.dp).clip(RoundedCornerShape(99.dp))
-                    )
-                    Text(
-                        "PC $pct%${if (pcBattery.isCharging) " • Charging" else ""}",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = cs.onSurfaceVariant
-                    )
-                }
+                PcBatteryIndicator(
+                    style = BatteryStyle.fromId(batteryStyle),
+                    percent = pct,
+                    isCharging = pcBattery.isCharging,
+                    successColor = successColor
+                )
             }
 
             if (!connected && lastError != null) {

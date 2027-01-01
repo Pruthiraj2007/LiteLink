@@ -122,6 +122,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             var themeMode by remember { mutableStateOf(Prefs.themeMode(this)) }
+            var batteryStyle by remember { mutableStateOf(Prefs.batteryStyle(this)) }
             val darkTheme = !isLightTheme(themeMode)
             var keepBg by remember { mutableStateOf(Prefs.keepRunningInBackground(this)) }
             var notifQuickActions by remember { mutableStateOf(Prefs.notifQuickActions(this)) }
@@ -558,6 +559,7 @@ class MainActivity : ComponentActivity() {
                                     activeTransfer = activeTransfer,
                                     phoneBattery = phoneBattery,
                                     pcBattery = pcBattery,
+                                    batteryStyle = batteryStyle,
                                     pcMedia = pcMedia,
                                     latestClipboard = clipboardHistory.firstOrNull(),
                                     mirroredNotifs = mirroredNotifs,
@@ -753,6 +755,7 @@ class MainActivity : ComponentActivity() {
 
                                 AppTab.Settings -> SettingsScreen(
                                     themeMode = themeMode,
+                                    batteryStyle = batteryStyle,
                                     keepBg = keepBg,
                                     deviceName = deviceName,
                                     hasCustomName = hasCustomName,
@@ -766,6 +769,11 @@ class MainActivity : ComponentActivity() {
                                     onSelectTheme = { next ->
                                         themeMode = next
                                         Prefs.setThemeMode(this@MainActivity, next)
+                                    },
+                                    onSelectBatteryStyle = { next ->
+                                        batteryStyle = next
+                                        Prefs.setBatteryStyle(this@MainActivity, next)
+                                        LiteLinkService.activeInstance?.refreshNotifications()
                                     },
                                     onToggleNotifQuickActions = { enabled ->
                                         notifQuickActions = enabled

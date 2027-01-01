@@ -51,13 +51,17 @@ import dev.litelink.android.LITELINK_THEMES
 import dev.litelink.android.LiteLinkColors
 import dev.litelink.android.MirroredNotifItem
 import dev.litelink.android.Prefs
+import dev.litelink.android.core.BatteryStyle
 import dev.litelink.android.core.ChangelogData
 import dev.litelink.android.ui.common.AiryCard
+import dev.litelink.android.ui.common.PcBatteryIndicator
 
 @Composable
 fun AppearanceSection(
     themeMode: String,
-    onSelectTheme: (String) -> Unit
+    batteryStyle: String,
+    onSelectTheme: (String) -> Unit,
+    onSelectBatteryStyle: (String) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     AiryCard(cornerRadius = 18.dp) {
@@ -114,6 +118,69 @@ fun AppearanceSection(
                         }
                     }
                     if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+
+    AiryCard(cornerRadius = 18.dp) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("PC Battery Indicator", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onSurface)
+            Text(
+                "Choose how your PC's battery level appears on Home and in the Android notification shade.",
+                fontSize = 12.sp,
+                color = cs.onSurfaceVariant
+            )
+            BatteryStyle.entries.forEach { style ->
+                val selected = batteryStyle == style.id
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (selected) cs.primaryContainer.copy(alpha = 0.28f) else cs.surfaceContainerHigh)
+                        .border(
+                            width = if (selected) 2.dp else 1.dp,
+                            color = if (selected) cs.primary else cs.outlineVariant,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .clickable { onSelectBatteryStyle(style.id) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                style.label,
+                                fontSize = 13.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                color = cs.onSurface
+                            )
+                            Text(
+                                style.subtitle,
+                                fontSize = 11.5.sp,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                        if (selected) {
+                            Icon(
+                                Icons.Rounded.CheckCircle,
+                                contentDescription = "Selected",
+                                tint = cs.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    PcBatteryIndicator(
+                        style = style,
+                        percent = 60,
+                        isCharging = false,
+                        successColor = LiteLinkColors.SuccessLight,
+                        compact = true
+                    )
                 }
             }
         }

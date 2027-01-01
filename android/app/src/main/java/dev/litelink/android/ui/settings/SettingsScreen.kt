@@ -32,6 +32,7 @@ enum class SettingsTab(val label: String) {
 @Composable
 fun SettingsScreen(
     themeMode: String,
+    batteryStyle: String,
     keepBg: Boolean,
     deviceName: String,
     hasCustomName: Boolean,
@@ -43,6 +44,7 @@ fun SettingsScreen(
     updateState: AndroidUpdateState,
     mirroredNotifs: List<MirroredNotifItem>,
     onSelectTheme: (String) -> Unit,
+    onSelectBatteryStyle: (String) -> Unit,
     onToggleNotifQuickActions: (Boolean) -> Unit,
     onToggleNotifMediaControls: (Boolean) -> Unit,
     onToggleKeepBg: (Boolean) -> Unit,
@@ -92,7 +94,9 @@ fun SettingsScreen(
     when (activeTab) {
         SettingsTab.Appearance -> AppearanceSection(
             themeMode = themeMode,
-            onSelectTheme = onSelectTheme
+            batteryStyle = batteryStyle,
+            onSelectTheme = onSelectTheme,
+            onSelectBatteryStyle = onSelectBatteryStyle
         )
 
         SettingsTab.Device -> DeviceSection(
