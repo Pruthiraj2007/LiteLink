@@ -1536,7 +1536,7 @@ class LiteLinkService : Service() {
             builder.addAction(
                 makeAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", serviceActionIntent(ACTION_CANCEL_TRANSFER, 108))
             )
-        } else if (Prefs.notifQuickActions(this)) {
+        } else {
             when {
                 paired == null -> {
                     builder.addAction(

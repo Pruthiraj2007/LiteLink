@@ -125,7 +125,6 @@ class MainActivity : ComponentActivity() {
             var batteryStyle by remember { mutableStateOf(Prefs.batteryStyle(this)) }
             val darkTheme = !isLightTheme(themeMode)
             var keepBg by remember { mutableStateOf(Prefs.keepRunningInBackground(this)) }
-            var notifQuickActions by remember { mutableStateOf(Prefs.notifQuickActions(this)) }
             var notifMediaControls by remember { mutableStateOf(Prefs.notifMediaControls(this)) }
             var deviceName by remember { mutableStateOf(Prefs.deviceName(this)) }
             var hasCustomName by remember { mutableStateOf(Prefs.hasCustomDeviceName(this)) }
@@ -760,7 +759,6 @@ class MainActivity : ComponentActivity() {
                                     deviceName = deviceName,
                                     hasCustomName = hasCustomName,
                                     notifGranted = notifGranted,
-                                    notifQuickActions = notifQuickActions,
                                     notifMediaControls = notifMediaControls,
                                     batteryUnrestricted = batteryUnrestricted,
                                     hasPairedPc = paired != null,
@@ -773,11 +771,6 @@ class MainActivity : ComponentActivity() {
                                     onSelectBatteryStyle = { next ->
                                         batteryStyle = next
                                         Prefs.setBatteryStyle(this@MainActivity, next)
-                                        LiteLinkService.activeInstance?.refreshNotifications()
-                                    },
-                                    onToggleNotifQuickActions = { enabled ->
-                                        notifQuickActions = enabled
-                                        Prefs.setNotifQuickActions(this@MainActivity, enabled)
                                         LiteLinkService.activeInstance?.refreshNotifications()
                                     },
                                     onToggleNotifMediaControls = { enabled ->

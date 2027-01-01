@@ -85,13 +85,6 @@ object Prefs {
         prefs(ctx).edit().putBoolean("keep_running_bg", enabled).apply()
     }
 
-    fun notifQuickActions(ctx: Context): Boolean =
-        prefs(ctx).getBoolean("notif_quick_actions", true)
-
-    fun setNotifQuickActions(ctx: Context, enabled: Boolean) {
-        prefs(ctx).edit().putBoolean("notif_quick_actions", enabled).apply()
-    }
-
     fun notifMediaControls(ctx: Context): Boolean =
         prefs(ctx).getBoolean("notif_media_controls", true)
 
