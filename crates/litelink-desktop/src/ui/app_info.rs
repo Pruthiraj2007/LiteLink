@@ -11,6 +11,15 @@ pub struct ChangelogEntry {
 
 pub const CHANGELOG: &[ChangelogEntry] = &[
     ChangelogEntry {
+        version: "1.0.14",
+        date: "2027-01",
+        highlights: &[
+            "Added paired device renaming with persistent local nicknames and 1-tap Reset on Desktop & Android.",
+            "Added bidirectional file transfer cancellation across Desktop (status strip, Home, Files) and Android (Home, Files, Notification Shade), cleaning up partial files immediately.",
+            "Added minimal Android Notification Center Hub (PC name + visual battery bar, Push Clip / Send File / Ring PC quick actions, automatic PC Media Controls card, and Settings toggles).",
+        ],
+    },
+    ChangelogEntry {
         version: "1.0.13",
         date: "2026-12",
         highlights: &[

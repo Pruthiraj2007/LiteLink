@@ -9,6 +9,15 @@ data class ChangelogEntry(
 object ChangelogData {
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "1.0.14",
+            title = "Rename Paired Devices, Transfer Cancel & Notification Hub",
+            highlights = listOf(
+                "Rename paired devices with persistent custom nicknames and 1-tap Reset (no reconnect needed).",
+                "Cancel active file transfers from either Desktop or Android (including the Notification Shade) with partial file cleanup.",
+                "Minimal Android Notification Center Hub: PC name + visual battery bar when idle, Push Clip / Send File / Ring PC actions, and automatic PC Media Controls card."
+            )
+        ),
+        ChangelogEntry(
             version = "1.0.13",
             title = "Cross-Device Connectivity & Windows Fixes",
             highlights = listOf(

@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [v1.0.14] - 2027-01-01
+
+### Added
+- **Paired Device Renaming (Desktop & Android):** Assign persistent local nicknames (`custom_name` / `display_name`) with 1-tap **Reset** on Desktop (**Connect** & **Settings**) and Android (**Connect**). Nicknames survive remote updates and re-pairs without disconnecting the WebSocket.
+- **Bidirectional File Transfer Cancellation (Desktop & Android):** Added `CancelTransfer` protocol messages and **Cancel** buttons on Desktop (**bottom status strip**, **Home**, **Files**) and Android (**Home**, **Files**, and **Notification Shade**). Aborts active 64 KB HTTP streams immediately and deletes partial files on disk.
+- **Minimal Android Notification Center Hub:** Clean ongoing status showing only the **PC name + visual battery bar** (`60%` / `60% ⚡`) when idle — no phone battery, no clipboard clutter, and no duplicate app name. Includes contextual quick actions (**Push Clip**, **Send File**, **Ring PC** when connected; **Reconnect**, **Connect**, **Refresh** when offline; **Pair PC** when unpaired), automatic **PC Media Controls** card (**Prev / Play-Pause / Next**), and **Settings → Notifications** toggles.
+- **Side-by-Side Android Beta Build Variant:** Added `beta` buildType (`dev.litelink.android.beta`, label **LiteLink Beta**) and optional `workflow_dispatch` `build_type` input in `.github/workflows/android-apk.yml`.
+
+### Fixed
+- Added missing **`mute`** (`ADJUST_TOGGLE_MUTE`) handling inside `NotificationMirrorService.tryControlActiveMedia`.
+- Settings → Sync ADB command now uses `BuildConfig.APPLICATION_ID` dynamically.
+
+---
+
 ## [v1.0.13] - 2026-12-30
 
 ### Fixed
