@@ -16,7 +16,8 @@ pub const CHANGELOG: &[ChangelogEntry] = &[
         highlights: &[
             "Added paired device renaming with persistent local nicknames and 1-tap Reset on Desktop & Android.",
             "Added bidirectional file transfer cancellation across Desktop (status strip, Home, Files) and Android (Home, Files, Notification Shade), cleaning up partial files immediately.",
-            "Added minimal Android Notification Center Hub (PC name + visual battery bar, Push Clip / Send File / Ring PC quick actions, automatic PC Media Controls card, and Settings toggles).",
+            "Added minimal Android Notification Center Hub (PC name + PC battery indicator, always-visible Push Clip / Send File / Ring PC buttons, and automatic PC Media Controls card).",
+            "Added 5 selectable PC battery indicator designs in Android Settings → Appearance (Airy Bar, Circular Ring, Fuel Cells, Battery Icon, Fill-Sweep Pill) synced live to Home and notifications.",
         ],
     },
     ChangelogEntry {

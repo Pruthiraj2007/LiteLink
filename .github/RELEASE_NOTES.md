@@ -1,6 +1,6 @@
-## LiteLink v1.0.14 — Paired Device Renaming, Transfer Cancel & Minimal Notification Hub
+## LiteLink v1.0.14 — Paired Device Renaming, Transfer Cancel, Minimal Notification Hub & 5 Battery Designs
 
-Patch release adding custom paired device nicknames, instant bidirectional file transfer cancellation, and a streamlined Android Notification Center Control Hub.
+Patch release adding custom paired device nicknames, instant bidirectional file transfer cancellation, a streamlined Android Notification Center Control Hub with always-visible buttons, and 5 selectable PC battery indicator designs.
 
 🌐 **Download Website:** https://pruthiraj2007.github.io/LiteLink/
 
@@ -10,7 +10,8 @@ Patch release adding custom paired device nicknames, instant bidirectional file 
 
 - **Paired Device Renaming (Desktop & Android):** Give paired devices custom local nicknames with 1-tap **Reset** from **Connect** or **Settings** — survives remote device info updates and re-pairs without dropping your WebSocket.
 - **Bidirectional File Transfer Cancellation (Desktop & Android):** Stop active uploads or downloads instantly from **Home**, **Files**, the Desktop **status strip**, or the Android **Notification Shade**; cancels the peer side and deletes partial files automatically.
-- **Minimal Android Notification Center Hub:** Shows only your **PC name + visual battery bar** (`60%` / `60% ⚡`) when idle, with contextual quick actions (**Push Clip**, **Send File**, **Ring PC**), an automatic **PC Media Controls** card (**Prev / Play-Pause / Next**), and toggles in **Settings → Notifications**.
+- **Minimal Android Notification Center Hub:** Shows only your **PC name + PC battery indicator** when idle (no phone battery, no clipboard preview, no duplicate app name). Action buttons (**Push Clip**, **Send File**, **Ring PC** when connected; **Reconnect**, **Connect**, **Refresh** when offline; **Pair PC** when unpaired; **Cancel** during transfers) are always visible, alongside an automatic **PC Media Controls** card (**Prev / Play-Pause / Next**).
+- **5 Selectable PC Battery Designs (Android):** Pick **Airy Bar**, **Circular Ring**, **Fuel Cells**, **Battery Icon**, or **Fill-Sweep Pill** with live previews in **Settings → Appearance** — updates both **Home** and the **Notification Shade** immediately (auto-adapting to dark/light themes).
 - **Android Beta Variant & Polish:** Added side-by-side `beta` buildType (`dev.litelink.android.beta`), missing `mute` support in `NotificationMirrorService.tryControlActiveMedia`, and dynamic `BuildConfig.APPLICATION_ID` in the Android 16 ADB helper.
 - **Android In-Place Update Compatibility:** Bumped to `1.0.14` (`versionCode = 15`), signed with the permanent LiteLink release keystore.
 

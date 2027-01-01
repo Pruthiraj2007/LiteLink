@@ -14,7 +14,8 @@ object ChangelogData {
             highlights = listOf(
                 "Rename paired devices with persistent custom nicknames and 1-tap Reset (no reconnect needed).",
                 "Cancel active file transfers from either Desktop or Android (including the Notification Shade) with partial file cleanup.",
-                "Minimal Android Notification Center Hub: PC name + visual battery bar when idle, Push Clip / Send File / Ring PC actions, and automatic PC Media Controls card."
+                "Minimal Android Notification Center Hub: PC name + PC battery indicator when idle, always-visible Push Clip / Send File / Ring PC buttons, and automatic PC Media Controls card.",
+                "5 selectable PC battery designs in Settings → Appearance (Airy Bar, Circular Ring, Fuel Cells, Battery Icon, Fill-Sweep Pill) rendered live on Home and in notifications."
             )
         ),
         ChangelogEntry(
