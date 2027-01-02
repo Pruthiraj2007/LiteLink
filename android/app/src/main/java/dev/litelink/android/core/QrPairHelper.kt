@@ -19,7 +19,8 @@ import java.net.UnknownHostException
 data class QrPairParams(
     val ip: String,
     val port: Int,
-    val token: String
+    val token: String,
+    val scheme: String = "http"
 )
 
 object QrPairHelper {
@@ -46,28 +47,42 @@ object QrPairHelper {
                 }
                 val ip = uri.getQueryParameter("ip")?.trim().orEmpty()
                 if (ip.isBlank()) error("QR code is missing your PC's IP address.")
+                if (ip.any { it <= ' ' || it == '/' || it == '\\' || it == '?' || it == '#' || it == '@' }) {
+                    error("QR code contains an invalid PC address.")
+                }
                 val rawPort = uri.getQueryParameter("port")?.trim()
                 val port = parseValidPort(rawPort)
-                val token = uri.getQueryParameter("token")?.trim().orEmpty()
+                val token = uri.getQueryParameter("token")?.trim()?.ifBlank { null }
+                    ?: uri.getQueryParameter("qr_token")?.trim()?.ifBlank { null }
+                    .orEmpty()
                 if (token.isBlank()) error("QR code is missing its pairing token.")
-                QrPairParams(ip = ip, port = port, token = token)
+                QrPairParams(ip = ip, port = port, token = token, scheme = "http")
             }
 
             "http", "https" -> {
                 val host = uri.host?.trim().orEmpty()
                 if (host.isBlank()) error("HTTP QR link is missing your PC's IP address.")
-                val port = if (uri.port > 0) uri.port else AppInfo.DEFAULT_PORT
+                val port = if (uri.port > 0) {
+                    uri.port
+                } else if (scheme == "https") {
+                    443
+                } else {
+                    AppInfo.DEFAULT_PORT
+                }
                 if (port !in 1..65535) error("Invalid port number ($port) in QR link.")
-                val token = uri.getQueryParameter("token")?.trim()
-                    ?: uri.getQueryParameter("qr_token")?.trim()
+                val token = uri.getQueryParameter("token")?.trim()?.ifBlank { null }
+                    ?: uri.getQueryParameter("qr_token")?.trim()?.ifBlank { null }
                     .orEmpty()
                 if (token.isBlank()) error("HTTP QR link is missing its pairing token.")
-                QrPairParams(ip = host, port = port, token = token)
+                QrPairParams(ip = host, port = port, token = token, scheme = scheme)
             }
 
-            else -> error(
-                "Unsupported QR format. Scan the LiteLink QR code or paste a litelink://pair?… or http://…/?token=… link."
-            )
+            else -> {
+                val label = if (scheme.isBlank()) "unknown" else scheme
+                error(
+                    "Unsupported QR scheme \"$label\". Scan the LiteLink QR code or paste a litelink://pair?…, http://…/?token=…, or https://…/?token=… link."
+                )
+            }
         }
     }
 
@@ -88,13 +103,21 @@ object QrPairHelper {
     ): Result<PairedPc> = withContext(Dispatchers.IO) {
         val params = parseQrUri(raw).getOrElse { return@withContext Result.failure(it) }
 
-        if (params.ip == "127.0.0.1" || params.ip.equals("localhost", ignoreCase = true)) {
+        if (params.ip == "127.0.0.1" || params.ip == "::1" || params.ip.equals("localhost", ignoreCase = true)) {
             return@withContext Result.failure(
                 IllegalStateException(
                     "QR contains loopback address (${params.ip}). Connect your PC to Wi-Fi and refresh the QR code."
                 )
             )
         }
+
+        val targetScheme = when (params.scheme.lowercase()) {
+            "http", "https" -> params.scheme.lowercase()
+            else -> return@withContext Result.failure(
+                IllegalArgumentException("Unsupported QR scheme: ${params.scheme}")
+            )
+        }
+        val urlHost = if (params.ip.contains(':')) "[${params.ip}]" else params.ip
 
         runCatching {
             val body = JSONObject().apply {
@@ -106,7 +129,7 @@ object QrPairHelper {
             }.toString()
 
             val req = Request.Builder()
-                .url("http://${params.ip}:${params.port}/api/pair/qr")
+                .url("$targetScheme://$urlHost:${params.port}/api/pair/qr")
                 .post(body.toRequestBody("application/json".toMediaType()))
                 .build()
 

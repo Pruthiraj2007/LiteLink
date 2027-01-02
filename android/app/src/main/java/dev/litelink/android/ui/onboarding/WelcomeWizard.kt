@@ -342,7 +342,7 @@ private fun WelcomeStepTheme(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    opt.label.split(" ").first(),
+                                    if (opt.id == "emerald") "Emerald" else opt.label.split(" ").first(),
                                     color = if (selected) cs.onPrimaryContainer else cs.onSurface,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 13.5.sp,
@@ -356,9 +356,6 @@ private fun WelcomeStepTheme(
                             }
                         }
                     }
-                }
-                if (rowItems.size == 1) {
-                    Spacer(Modifier.weight(1f))
                 }
             }
         }

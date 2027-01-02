@@ -8,6 +8,8 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -21,6 +23,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.net.BindException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
@@ -83,6 +86,8 @@ object DiscoveryClient {
             }
         }.getOrNull()
 
+        var bindWarned = false
+        var bindBackoffMs = 10_000L
         try {
             while (currentCoroutineContext().isActive) {
                 var socket: DatagramSocket? = null
@@ -92,6 +97,8 @@ object DiscoveryClient {
                         soTimeout = 4000
                         bind(InetSocketAddress(DISCOVERY_PORT))
                     }
+                    bindWarned = false
+                    bindBackoffMs = 10_000L
                     val buf = ByteArray(2048)
                     while (currentCoroutineContext().isActive) {
                         val packet = DatagramPacket(buf, buf.size)
@@ -106,6 +113,8 @@ object DiscoveryClient {
                                 val pcName = json.optString("device_name")
                                     .takeIf { it.isNotBlank() && it != "null" }
                                     ?: "LiteLink PC"
+                                val beaconPort = json.optInt("port", DEFAULT_SERVER_PORT)
+                                    .takeIf { it in 1..65535 } ?: DEFAULT_SERVER_PORT
                                 upsertPc(
                                     ctx,
                                     DiscoveredPc(
@@ -114,7 +123,7 @@ object DiscoveryClient {
                                             ?: ip,
                                         name = pcName,
                                         ip = ip,
-                                        port = json.optInt("port", DEFAULT_SERVER_PORT),
+                                        port = beaconPort,
                                         source = "wifi",
                                         lastSeenMs = System.currentTimeMillis()
                                     )
@@ -123,6 +132,15 @@ object DiscoveryClient {
                         }
                         pruneStale()
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: BindException) {
+                    if (!bindWarned) {
+                        bindWarned = true
+                        Log.w("DiscoveryClient", "UDP port $DISCOVERY_PORT busy; backing off")
+                    }
+                    delay(bindBackoffMs)
+                    bindBackoffMs = (bindBackoffMs * 2).coerceAtMost(60_000L)
                 } catch (_: Throwable) {
                     delay(2000)
                 } finally {
@@ -181,6 +199,7 @@ object DiscoveryClient {
             return@withContext
         }
 
+        val safePort = if (port in 1..65535) port else DEFAULT_SERVER_PORT
         val prefix = localIp.substringBeforeLast('.')
         _scanStatus.value = "Scanning $prefix.1–254 on Wi-Fi…"
 
@@ -190,7 +209,7 @@ object DiscoveryClient {
             hosts.chunked(32).forEach { batch ->
                 val results = coroutineScope {
                     batch.map { ip ->
-                        async { probePc(ip, port) }
+                        async { probePc(ip, safePort) }
                     }.awaitAll()
                 }
                 for (pc in results) {
@@ -203,7 +222,7 @@ object DiscoveryClient {
             _scanStatus.value = if (found > 0) {
                 "Found $found PC(s) on Wi-Fi! Tap Pair to connect."
             } else {
-                "No PC answered on $prefix.x:$port. Try Scan PC QR Code, or set PC Wi-Fi to Private."
+                "No PC answered on $prefix.x:$safePort. Try Scan PC QR Code, or set PC Wi-Fi to Private."
             }
         } catch (e: Throwable) {
             _scanStatus.value = "Scan error: ${e.message ?: "unknown"}"
@@ -212,15 +231,64 @@ object DiscoveryClient {
         }
     }
 
-    /** Direct check for a manually entered IP & port (used by manual connect). */
+    /**
+     * Parses a manual host or host:port string safely (supports IPv4, hostname, and [IPv6]:port).
+     * Returns null for malformed input or ports outside 1..65535.
+     */
+    fun parseHostAndPort(rawInput: String, defaultPort: Int = DEFAULT_SERVER_PORT): Pair<String, Int>? {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.any { it <= ' ' || it == '/' || it == '\\' || it == '?' || it == '#' || it == '@' }) {
+            return null
+        }
+
+        val host: String
+        val port: Int
+        if (trimmed.startsWith("[")) {
+            val closeIdx = trimmed.indexOf(']')
+            if (closeIdx <= 1) return null
+            host = trimmed.substring(1, closeIdx)
+            val rest = trimmed.substring(closeIdx + 1)
+            port = when {
+                rest.isEmpty() -> defaultPort
+                rest.startsWith(":") -> rest.substring(1).toIntOrNull() ?: return null
+                else -> return null
+            }
+            if (!host.matches(Regex("^[0-9a-fA-F:]+$"))) return null
+        } else {
+            val colonCount = trimmed.count { it == ':' }
+            when (colonCount) {
+                0 -> {
+                    host = trimmed
+                    port = defaultPort
+                }
+                1 -> {
+                    val parts = trimmed.split(':')
+                    host = parts[0].trim()
+                    port = parts[1].trim().toIntOrNull() ?: return null
+                }
+                else -> return null
+            }
+            if (host.isEmpty() || host.startsWith(".") || host.endsWith(".") || host.contains("..")) {
+                return null
+            }
+            if (!host.matches(Regex("^[A-Za-z0-9.\\-]+$"))) return null
+        }
+
+        if (port !in 1..65535) return null
+        return Pair(host, port)
+    }
+
+    /** Direct check for a manually entered IP (optionally with :port) & port. */
     suspend fun probePc(ip: String, port: Int): DiscoveredPc? = withContext(Dispatchers.IO) {
-        val cleanIp = ip.trim()
-        if (cleanIp.isEmpty()) return@withContext null
-        val req = Request.Builder()
-            .url("http://$cleanIp:$port/api/info")
-            .get()
-            .build()
+        val parsed = parseHostAndPort(ip, port) ?: return@withContext null
+        val (cleanHost, targetPort) = parsed
+        val urlHost = if (cleanHost.contains(':')) "[$cleanHost]" else cleanHost
         runCatching {
+            val req = Request.Builder()
+                .url("http://$urlHost:$targetPort/api/info")
+                .get()
+                .build()
             probeClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string().orEmpty()
@@ -230,13 +298,15 @@ object DiscoveryClient {
                 val pcName = json.optString("device_name")
                     .takeIf { it.isNotBlank() && it != "null" }
                     ?: "LiteLink PC"
+                val advertisedPort = json.optInt("port", targetPort)
+                    .takeIf { it in 1..65535 } ?: targetPort
                 DiscoveredPc(
                     deviceId = json.optString("device_id")
                         .takeIf { it.isNotBlank() && it != "null" }
-                        ?: cleanIp,
+                        ?: cleanHost,
                     name = pcName,
-                    ip = cleanIp,
-                    port = json.optInt("port", port),
+                    ip = cleanHost,
+                    port = advertisedPort,
                     source = "scan",
                     lastSeenMs = System.currentTimeMillis()
                 )

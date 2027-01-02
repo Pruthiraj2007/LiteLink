@@ -10,6 +10,7 @@ mod gui;
 mod media;
 mod notifier;
 mod power;
+mod security;
 mod server;
 mod single_instance;
 mod state;
@@ -39,6 +40,16 @@ fn main() -> Result<()> {
         Some(guard) => guard,
         None => return Ok(()),
     };
+
+    // Only initialize and publish the per-launch loopback IPC secret AFTER winning
+    // the single-instance lock so a secondary launch never overwrites the running secret.
+    struct IpcSecretGuard(String);
+    impl Drop for IpcSecretGuard {
+        fn drop(&mut self) {
+            security::cleanup_local_ipc_secret(&self.0);
+        }
+    }
+    let _ipc_secret_guard = IpcSecretGuard(state.init_local_ipc_secret()?);
 
     clipboard::spawn_clipboard_watcher(state.clone());
     bluetooth::spawn_bluetooth_watcher(state.clone());

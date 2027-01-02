@@ -20,6 +20,7 @@ pub struct Palette {
     pub primary_container: Color32,
     pub on_primary_container: Color32,
     pub accent: Color32,
+    pub on_accent: Color32,
     pub accent_container: Color32,
     pub on_accent_container: Color32,
     pub warning_bg: Color32,
@@ -50,6 +51,7 @@ impl Palette {
             primary_container: Color32::from_rgb(0x1D, 0x56, 0xC9),
             on_primary_container: Color32::WHITE,
             accent: Color32::from_rgb(0xFF, 0xB6, 0x88),
+            on_accent: Color32::from_rgb(0x11, 0x13, 0x1A),
             accent_container: Color32::from_rgb(0x73, 0x36, 0x00),
             on_accent_container: Color32::from_rgb(0xFF, 0xED, 0xE4),
             warning_bg: Color32::from_rgb(0x73, 0x36, 0x00),
@@ -80,6 +82,7 @@ impl Palette {
             primary_container: Color32::from_rgb(0x1D, 0x56, 0xC9),
             on_primary_container: Color32::WHITE,
             accent: Color32::from_rgb(0x97, 0x49, 0x00),
+            on_accent: Color32::WHITE,
             accent_container: Color32::from_rgb(0xFF, 0xDB, 0xC7),
             on_accent_container: Color32::from_rgb(0x51, 0x24, 0x00),
             warning_bg: Color32::from_rgb(0xFF, 0xDB, 0xC7),
@@ -110,6 +113,7 @@ impl Palette {
             primary_container: Color32::from_rgb(0x25, 0x63, 0xEB),
             on_primary_container: Color32::WHITE,
             accent: Color32::from_rgb(0xFF, 0xB6, 0x88),
+            on_accent: Color32::from_rgb(0x11, 0x13, 0x1A),
             accent_container: Color32::from_rgb(0x4A, 0x25, 0x00),
             on_accent_container: Color32::from_rgb(0xFF, 0xED, 0xE4),
             warning_bg: Color32::from_rgb(0x3D, 0x20, 0x0A),
@@ -137,9 +141,10 @@ impl Palette {
         Self {
             is_dark: true,
             primary: Color32::from_rgb(0x7D, 0xD3, 0xFC),
-            primary_container: Color32::from_rgb(0x02, 0x84, 0xC7),
+            primary_container: Color32::from_rgb(0x03, 0x69, 0xA1),
             on_primary_container: Color32::WHITE,
             accent: Color32::from_rgb(0x5E, 0xEA, 0xD4),
+            on_accent: Color32::from_rgb(0x07, 0x16, 0x22),
             accent_container: Color32::from_rgb(0x11, 0x5E, 0x59),
             on_accent_container: Color32::from_rgb(0xCC, 0xFB, 0xF1),
             warning_bg: Color32::from_rgb(0x3D, 0x29, 0x0E),
@@ -166,10 +171,11 @@ impl Palette {
     pub fn nord() -> Self {
         Self {
             is_dark: true,
-            primary: Color32::from_rgb(0x88, 0xC0, 0xD0),
-            primary_container: Color32::from_rgb(0x5E, 0x81, 0xAC),
+            primary: Color32::from_rgb(0xA6, 0xD4, 0xE2),
+            primary_container: Color32::from_rgb(0x45, 0x64, 0x8B),
             on_primary_container: Color32::WHITE,
             accent: Color32::from_rgb(0xEB, 0xCB, 0x8B),
+            on_accent: Color32::from_rgb(0x2E, 0x34, 0x40),
             accent_container: Color32::from_rgb(0x4C, 0x56, 0x6A),
             on_accent_container: Color32::from_rgb(0xEC, 0xEF, 0xF4),
             warning_bg: Color32::from_rgb(0x45, 0x38, 0x22),
@@ -177,7 +183,7 @@ impl Palette {
             success: Color32::from_rgb(0xA3, 0xBE, 0x8C),
             success_container: Color32::from_rgb(0x2F, 0x3D, 0x2B),
             on_success_container: Color32::from_rgb(0xEC, 0xEF, 0xF4),
-            error: Color32::from_rgb(0xBF, 0x61, 0x6A),
+            error: Color32::from_rgb(0xF5, 0xAD, 0xB2),
             error_container: Color32::from_rgb(0x4C, 0x24, 0x28),
             bg_canvas: Color32::from_rgb(0x2E, 0x34, 0x40),
             bg_rail: Color32::from_rgb(0x33, 0x39, 0x47),
@@ -197,9 +203,10 @@ impl Palette {
         Self {
             is_dark: true,
             primary: Color32::from_rgb(0x6E, 0xE7, 0xB7),
-            primary_container: Color32::from_rgb(0x05, 0x96, 0x69),
+            primary_container: Color32::from_rgb(0x04, 0x78, 0x57),
             on_primary_container: Color32::WHITE,
             accent: Color32::from_rgb(0xFC, 0xD3, 0x4D),
+            on_accent: Color32::from_rgb(0x09, 0x1A, 0x14),
             accent_container: Color32::from_rgb(0x16, 0x4E, 0x3B),
             on_accent_container: Color32::from_rgb(0xD1, 0xFA, 0xE5),
             warning_bg: Color32::from_rgb(0x42, 0x30, 0x0C),
@@ -227,9 +234,10 @@ impl Palette {
         Self {
             is_dark: true,
             primary: Color32::from_rgb(0xFD, 0xBA, 0x74),
-            primary_container: Color32::from_rgb(0xEA, 0x58, 0x0C),
+            primary_container: Color32::from_rgb(0xC2, 0x41, 0x0C),
             on_primary_container: Color32::WHITE,
             accent: Color32::from_rgb(0xFD, 0xA4, 0xAF),
+            on_accent: Color32::from_rgb(0x1B, 0x12, 0x10),
             accent_container: Color32::from_rgb(0x5C, 0x28, 0x19),
             on_accent_container: Color32::from_rgb(0xFF, 0xED, 0xD5),
             warning_bg: Color32::from_rgb(0x4D, 0x26, 0x10),
@@ -289,25 +297,25 @@ pub const THEME_OPTIONS: &[(&str, &str, Color32, Color32)] = &[
         "ocean",
         "Ocean",
         Color32::from_rgb(0x07, 0x16, 0x22),
-        Color32::from_rgb(0x02, 0x84, 0xC7),
+        Color32::from_rgb(0x03, 0x69, 0xA1),
     ),
     (
         "nord",
         "Nord",
         Color32::from_rgb(0x2E, 0x34, 0x40),
-        Color32::from_rgb(0x88, 0xC0, 0xD0),
+        Color32::from_rgb(0xA6, 0xD4, 0xE2),
     ),
     (
         "emerald",
         "Emerald",
         Color32::from_rgb(0x09, 0x1A, 0x14),
-        Color32::from_rgb(0x05, 0x96, 0x69),
+        Color32::from_rgb(0x04, 0x78, 0x57),
     ),
     (
         "sunset",
         "Sunset",
         Color32::from_rgb(0x1B, 0x12, 0x10),
-        Color32::from_rgb(0xEA, 0x58, 0x0C),
+        Color32::from_rgb(0xC2, 0x41, 0x0C),
     ),
 ];
 
@@ -552,11 +560,13 @@ pub fn draw_theme_toggle_circle(ui: &mut egui::Ui, pal: Palette) -> egui::Respon
         p.circle_filled(c + Vec2::new(-0.5, 0.5), 7.2, fg);
         p.circle_filled(pos2(c.x + 2.8, c.y - 2.3), 6.2, fill);
     }
-    resp.on_hover_text(if pal.is_dark {
+    let label = if pal.is_dark {
         "Switch to Daylight (Light)"
     } else {
         "Switch to Midnight (Dark)"
-    })
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    resp.on_hover_text(label)
 }
 
 /// Soft music note badge inside the media playback bento card.
@@ -989,6 +999,7 @@ pub fn media_icon_btn(
         }
     }
 
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
     resp.on_hover_text(tooltip)
 }
 

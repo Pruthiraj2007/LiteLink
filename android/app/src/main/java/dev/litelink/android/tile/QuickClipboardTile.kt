@@ -8,6 +8,7 @@ import android.service.quicksettings.TileService
 import android.widget.Toast
 import dev.litelink.android.LiteLinkService
 import dev.litelink.android.MainActivity
+import dev.litelink.android.NotificationActionActivity
 import dev.litelink.android.Prefs
 
 class QuickClipboardTile : TileService() {
@@ -22,15 +23,31 @@ class QuickClipboardTile : TileService() {
         val paired = Prefs.loadPairedPc(this)
         if (paired == null) {
             Toast.makeText(this, "Pair a PC in LiteLink first", Toast.LENGTH_SHORT).show()
-            openMainActivity()
+            openActivity(
+                Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                },
+                requestCode = 0
+            )
             return
         }
 
+        val trampoline = Intent(this, NotificationActionActivity::class.java).apply {
+            action = LiteLinkService.ACTION_PUSH_CLIPBOARD
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        }
+
+        // Android 10+ requires window focus before reading the clipboard.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            openActivity(trampoline, requestCode = 1)
+            return
+        }
+
+        // Android 8–9 fallback: direct push when service is already active.
         LiteLinkService.start(this)
         val svc = LiteLinkService.activeInstance
         if (svc == null) {
-            Toast.makeText(this, "Starting LiteLink sync…", Toast.LENGTH_SHORT).show()
-            openMainActivity()
+            openActivity(trampoline, requestCode = 1)
             return
         }
 
@@ -38,14 +55,11 @@ class QuickClipboardTile : TileService() {
         if (pushed) {
             qsTile?.let { tile ->
                 tile.state = Tile.STATE_ACTIVE
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "Sent to ${paired.displayName}"
-                }
                 tile.updateTile()
             }
-            Toast.makeText(this, "Clipboard sent to ${paired.displayName}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Sending clipboard to ${paired.displayName}…", Toast.LENGTH_SHORT).show()
         } else {
-            Toast.makeText(this, "Copy text first, then tap again", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Copy text (≤512 KB) first, then tap again", Toast.LENGTH_SHORT).show()
             refreshTileState()
         }
     }
@@ -70,14 +84,11 @@ class QuickClipboardTile : TileService() {
         tile.updateTile()
     }
 
-    private fun openMainActivity() {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
+    private fun openActivity(intent: Intent, requestCode: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val pending = PendingIntent.getActivity(
                 this,
-                0,
+                requestCode,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )

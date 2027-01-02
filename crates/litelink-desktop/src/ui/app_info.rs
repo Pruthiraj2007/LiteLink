@@ -141,9 +141,15 @@ pub enum FirewallStatus {
     UfwActive,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     FirewalldActive,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    LinuxOk {
+        name: &'static str,
+    },
     WindowsOk {
         profile: String,
         network_name: String,
+        interface_alias: String,
+        is_public: bool,
     },
     WindowsNeedsFix {
         profile: String,
@@ -152,6 +158,7 @@ pub enum FirewallStatus {
         is_public: bool,
         has_tcp_rule: bool,
         has_udp_rule: bool,
+        overly_broad: bool,
     },
 }
 
@@ -173,6 +180,7 @@ impl FirewallStatus {
             )),
             Self::Checking
             | Self::NoneOrInactive
+            | Self::LinuxOk { .. }
             | Self::WindowsOk { .. }
             | Self::WindowsNeedsFix { .. } => None,
         }
@@ -183,6 +191,7 @@ impl FirewallStatus {
             Self::Checking => "Checking…",
             Self::UfwActive => "UFW",
             Self::FirewalldActive => "firewalld",
+            Self::LinuxOk { name } => name,
             Self::WindowsOk { .. } | Self::WindowsNeedsFix { .. } => "Windows Defender Firewall",
             Self::NoneOrInactive => "None detected",
         }
@@ -194,14 +203,7 @@ impl FirewallStatus {
 pub fn detect_firewall(tcp_port: u16, udp_port: u16) -> FirewallStatus {
     #[cfg(target_os = "linux")]
     {
-        let _ = (tcp_port, udp_port);
-        if is_systemd_service_active("ufw") {
-            return FirewallStatus::UfwActive;
-        }
-        if is_systemd_service_active("firewalld") {
-            return FirewallStatus::FirewalldActive;
-        }
-        FirewallStatus::NoneOrInactive
+        detect_linux_firewall(tcp_port, udp_port)
     }
     #[cfg(target_os = "windows")]
     {
@@ -224,17 +226,25 @@ pub fn apply_firewall_fix(
 ) -> FirewallUpdate {
     #[cfg(target_os = "windows")]
     {
-        let (iface, is_public) = match current {
+        let (profile, iface, is_public) = match current {
             FirewallStatus::WindowsNeedsFix {
+                profile,
                 interface_alias,
                 is_public,
                 ..
-            } => (interface_alias.clone(), *is_public),
-            _ => (String::new(), false),
+            }
+            | FirewallStatus::WindowsOk {
+                profile,
+                interface_alias,
+                is_public,
+                ..
+            } => (profile.clone(), interface_alias.clone(), *is_public),
+            _ => ("Private".to_string(), String::new(), false),
         };
         let res = apply_windows_firewall_fix(
             tcp_port,
             udp_port,
+            &profile,
             switch_to_private && is_public,
             &iface,
         );
@@ -269,7 +279,62 @@ pub fn apply_firewall_fix(
     }
 }
 
-/// Parse the `PROFILE|IFACE|NETNAME|TCP_OK|UDP_OK` output from the Windows probe script.
+/// Choose the Windows Firewall profile scope without unconditionally opening Public.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub fn windows_firewall_profile_arg(profile: &str, switch_to_private: bool) -> &'static str {
+    if switch_to_private {
+        "private"
+    } else if profile.eq_ignore_ascii_case("Public") {
+        "private,public"
+    } else if profile.to_ascii_lowercase().contains("domain") {
+        "domain,private"
+    } else {
+        "private"
+    }
+}
+
+/// Build the elevated PowerShell script that scopes LiteLink firewall rules to `exe_path`,
+/// checks `$LASTEXITCODE` after every `netsh` command, and stops on any error.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub fn build_windows_firewall_script(
+    exe_path: &str,
+    tcp_port: u16,
+    udp_port: u16,
+    profile_arg: &str,
+    switch_to_private: bool,
+    interface_alias: &str,
+) -> Result<String, String> {
+    let trimmed_exe = exe_path.trim();
+    if trimmed_exe.is_empty() {
+        return Err("Could not determine LiteLink executable path for firewall rule scoping.".to_string());
+    }
+    let exe_ps = trimmed_exe.replace('\'', "''");
+    let tcp_name = format!("LiteLink Sync (TCP {tcp_port})");
+    let udp_name = format!("LiteLink Discovery (UDP {udp_port})");
+    let mut parts = vec![
+        "$ErrorActionPreference = 'Stop'".to_string(),
+        format!("$exe = '{exe_ps}'"),
+        format!("$tcpName = '{tcp_name}'"),
+        format!("$udpName = '{udp_name}'"),
+        "if (Get-NetFirewallRule -DisplayName $tcpName -ErrorAction SilentlyContinue) { netsh advfirewall firewall delete rule \"name=$tcpName\" | Out-Null; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }".to_string(),
+        "if (Get-NetFirewallRule -DisplayName $udpName -ErrorAction SilentlyContinue) { netsh advfirewall firewall delete rule \"name=$udpName\" | Out-Null; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }".to_string(),
+        format!(
+            "netsh advfirewall firewall add rule \"name=$tcpName\" dir=in action=allow protocol=TCP \"localport={tcp_port}\" \"profile={profile_arg}\" \"program=$exe\" | Out-Null; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}"
+        ),
+        format!(
+            "netsh advfirewall firewall add rule \"name=$udpName\" dir=in action=allow protocol=UDP \"localport={udp_port}\" \"profile={profile_arg}\" \"program=$exe\" | Out-Null; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}"
+        ),
+    ];
+    if switch_to_private && !interface_alias.trim().is_empty() {
+        let escaped = interface_alias.replace('\'', "''");
+        parts.push(format!(
+            "Set-NetConnectionProfile -InterfaceAlias '{escaped}' -NetworkCategory Private"
+        ));
+    }
+    Ok(parts.join("; "))
+}
+
+/// Parse `PROFILE|IFACE|NETNAME|TCP_OK|UDP_OK[|OVERLY_BROAD]` output from the Windows probe script.
 pub fn parse_windows_firewall_probe(raw: &str) -> FirewallStatus {
     let line = raw
         .lines()
@@ -285,6 +350,7 @@ pub fn parse_windows_firewall_probe(raw: &str) -> FirewallStatus {
             is_public: false,
             has_tcp_rule: false,
             has_udp_rule: false,
+            overly_broad: false,
         };
     }
 
@@ -297,12 +363,18 @@ pub fn parse_windows_firewall_probe(raw: &str) -> FirewallStatus {
     let network_name = parts[2].trim().to_string();
     let has_tcp_rule = parts[3].trim().eq_ignore_ascii_case("true");
     let has_udp_rule = parts[4].trim().eq_ignore_ascii_case("true");
+    let overly_broad = parts
+        .get(5)
+        .map(|s| s.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
     let is_public = profile.eq_ignore_ascii_case("Public");
 
-    if has_tcp_rule && has_udp_rule {
+    if has_tcp_rule && has_udp_rule && !overly_broad {
         FirewallStatus::WindowsOk {
             profile,
             network_name,
+            interface_alias,
+            is_public,
         }
     } else {
         FirewallStatus::WindowsNeedsFix {
@@ -312,8 +384,105 @@ pub fn parse_windows_firewall_probe(raw: &str) -> FirewallStatus {
             is_public,
             has_tcp_rule,
             has_udp_rule,
+            overly_broad,
         }
     }
+}
+
+/// Parse `ufw status` output. Returns `None` if status cannot be determined.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub fn parse_ufw_status(raw: &str, tcp_port: u16, udp_port: u16) -> Option<FirewallStatus> {
+    let mut active = false;
+    let mut tcp_ok = false;
+    let mut udp_ok = false;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("status: inactive") {
+            return Some(FirewallStatus::NoneOrInactive);
+        }
+        if lower.starts_with("status: active") {
+            active = true;
+            continue;
+        }
+        if !active || trimmed.is_empty() || trimmed.starts_with("To ") || trimmed.starts_with("--") {
+            continue;
+        }
+        if lower.contains("(v6)") {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split_whitespace().collect();
+        if cols.len() < 2 {
+            continue;
+        }
+        let action = cols[1].to_ascii_uppercase();
+        if action != "ALLOW" {
+            continue;
+        }
+        if cols.get(2).is_some_and(|c| c.eq_ignore_ascii_case("OUT")) {
+            continue;
+        }
+        let target = cols[0].to_ascii_lowercase();
+        let (port_spec, proto) = match target.split_once('/') {
+            Some((p, pr)) => (p, Some(pr)),
+            None => (target.as_str(), None),
+        };
+        if port_spec_matches(port_spec, tcp_port) && matches!(proto, None | Some("tcp")) {
+            tcp_ok = true;
+        }
+        if port_spec_matches(port_spec, udp_port) && matches!(proto, None | Some("udp")) {
+            udp_ok = true;
+        }
+    }
+
+    if !active {
+        return None;
+    }
+    if tcp_ok && udp_ok {
+        Some(FirewallStatus::LinuxOk { name: "UFW" })
+    } else {
+        Some(FirewallStatus::UfwActive)
+    }
+}
+
+/// Parse `firewall-cmd --list-ports` output and return true when both ports are open.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub fn parse_firewalld_ports(raw: &str, tcp_port: u16, udp_port: u16) -> bool {
+    let mut tcp_ok = false;
+    let mut udp_ok = false;
+    for tok in raw.split_whitespace() {
+        let lower = tok.to_ascii_lowercase();
+        let Some((port_spec, proto)) = lower.split_once('/') else {
+            continue;
+        };
+        if proto == "tcp" && port_spec_matches(port_spec, tcp_port) {
+            tcp_ok = true;
+        } else if proto == "udp" && port_spec_matches(port_spec, udp_port) {
+            udp_ok = true;
+        }
+    }
+    tcp_ok && udp_ok
+}
+
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn port_spec_matches(spec: &str, target: u16) -> bool {
+    if spec == "anywhere" || spec == "any" {
+        return true;
+    }
+    if let Some((a, b)) = spec.split_once(':') {
+        if let (Ok(start), Ok(end)) = (a.parse::<u16>(), b.parse::<u16>()) {
+            return target >= start && target <= end;
+        }
+        return false;
+    }
+    if let Some((a, b)) = spec.split_once('-') {
+        if let (Ok(start), Ok(end)) = (a.parse::<u16>(), b.parse::<u16>()) {
+            return target >= start && target <= end;
+        }
+        return false;
+    }
+    spec.parse::<u16>().ok() == Some(target)
 }
 
 #[cfg(target_os = "windows")]
@@ -346,29 +515,36 @@ $cat = if ($p) {{ "$($p.NetworkCategory)" }} else {{ 'Unknown' }}
 $iface = if ($p) {{ ("$($p.InterfaceAlias)" -replace '\|',' ') }} else {{ '' }}
 $nname = if ($p) {{ ("$($p.Name)" -replace '\|',' ') }} else {{ '' }}
 function Test-LLRule([string]$proto, [int]$port, [string]$activeCat) {{
+  $scoped = $false
+  $broad = $false
   $rules = Get-NetFirewallRule -Direction Inbound -Action Allow -Enabled True | Where-Object {{ $_.DisplayName -like "LiteLink*" }}
   foreach ($r in $rules) {{
     $pf = $r | Get-NetFirewallPortFilter
     if ($pf.Protocol -ne $proto) {{ continue }}
     if (-not ($pf.LocalPort -contains "$port" -or $pf.LocalPort -eq 'Any')) {{ continue }}
+    $rp = "$($r.Profile)"
+    $profileMatch = ($rp -match 'Any') -or
+      ($activeCat -eq 'Private' -and $rp -match 'Private') -or
+      ($activeCat -eq 'Public' -and $rp -match 'Public') -or
+      ($activeCat -match 'Domain' -and $rp -match 'Domain') -or
+      ($activeCat -eq 'Unknown' -and $rp -match 'Private')
+    if (-not $profileMatch) {{ continue }}
     $af = $r | Get-NetFirewallApplicationFilter
     $prog = "$($af.Program)".Trim()
-    if ($prog -and $prog -ne 'Any') {{
-      $expanded = [Environment]::ExpandEnvironmentVariables($prog).ToLowerInvariant()
-      if ($exe -and $expanded -ne $exe) {{ continue }}
+    if (-not $prog -or $prog -eq 'Any') {{
+      $broad = $true
+      continue
     }}
-    $rp = "$($r.Profile)"
-    if ($rp -match 'Any') {{ return $true }}
-    if ($activeCat -eq 'Private' -and $rp -match 'Private') {{ return $true }}
-    if ($activeCat -eq 'Public' -and $rp -match 'Public') {{ return $true }}
-    if ($activeCat -eq 'DomainAuthenticated' -and $rp -match 'Domain') {{ return $true }}
-    if ($activeCat -eq 'Unknown' -and $rp -match 'Private' -and $rp -match 'Public') {{ return $true }}
+    $expanded = [Environment]::ExpandEnvironmentVariables($prog).ToLowerInvariant()
+    if ($exe -and $expanded -ne $exe) {{ continue }}
+    $scoped = $true
   }}
-  return $false
+  return @($scoped, $broad)
 }}
-$tcpOk = Test-LLRule 'TCP' {tcp_port} $cat
-$udpOk = Test-LLRule 'UDP' {udp_port} $cat
-Write-Output "$cat|$iface|$nname|$tcpOk|$udpOk""#
+$tcpRes = Test-LLRule 'TCP' {tcp_port} $cat
+$udpRes = Test-LLRule 'UDP' {udp_port} $cat
+$anyBroad = ($tcpRes[1] -or $udpRes[1])
+Write-Output "$cat|$iface|$nname|$($tcpRes[0])|$($udpRes[0])|$anyBroad""#
     );
 
     match powershell_no_window(&script) {
@@ -384,29 +560,23 @@ Write-Output "$cat|$iface|$nname|$tcpOk|$udpOk""#
 fn apply_windows_firewall_fix(
     tcp_port: u16,
     udp_port: u16,
+    profile: &str,
     switch_to_private: bool,
     interface_alias: &str,
 ) -> Result<String, String> {
-    let tcp_name = format!("LiteLink Sync (TCP {tcp_port})");
-    let udp_name = format!("LiteLink Discovery (UDP {udp_port})");
-    let profile_arg = "private,public";
-    let mut cmds = vec![
-        format!("netsh advfirewall firewall delete rule name=\"{tcp_name}\" | Out-Null"),
-        format!("netsh advfirewall firewall delete rule name=\"{udp_name}\" | Out-Null"),
-        format!(
-            "netsh advfirewall firewall add rule name=\"{tcp_name}\" dir=in action=allow protocol=TCP localport={tcp_port} profile={profile_arg} | Out-Null"
-        ),
-        format!(
-            "netsh advfirewall firewall add rule name=\"{udp_name}\" dir=in action=allow protocol=UDP localport={udp_port} profile={profile_arg} | Out-Null"
-        ),
-    ];
-    if switch_to_private && !interface_alias.trim().is_empty() {
-        let escaped = interface_alias.replace('\'', "''");
-        cmds.push(format!(
-            "Set-NetConnectionProfile -InterfaceAlias '{escaped}' -NetworkCategory Private -ErrorAction SilentlyContinue"
-        ));
-    }
-    let inner_script = cmds.join("; ");
+    let exe_path = std::env::current_exe()
+        .map_err(|e| format!("Could not resolve LiteLink executable path: {e}"))?
+        .to_string_lossy()
+        .to_string();
+    let profile_arg = windows_firewall_profile_arg(profile, switch_to_private);
+    let inner_script = build_windows_firewall_script(
+        &exe_path,
+        tcp_port,
+        udp_port,
+        profile_arg,
+        switch_to_private,
+        interface_alias,
+    )?;
     let encoded_inner = encode_powershell_utf16le(&inner_script);
     let wrapper = format!(
         "try {{ $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','{encoded_inner}'; if ($p.ExitCode -eq 0) {{ Write-Output 'OK' }} else {{ Write-Output \"EXIT:$($p.ExitCode)\" }} }} catch {{ Write-Output 'CANCELLED' }}"
@@ -494,6 +664,36 @@ fn apply_linux_firewall_fix(
 }
 
 #[cfg(target_os = "linux")]
+fn detect_linux_firewall(tcp_port: u16, udp_port: u16) -> FirewallStatus {
+    if is_systemd_service_active("ufw") {
+        if let Ok(out) = std::process::Command::new("ufw").arg("status").output() {
+            if out.status.success() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if let Some(status) = parse_ufw_status(&stdout, tcp_port, udp_port) {
+                    return status;
+                }
+            }
+        }
+        return FirewallStatus::UfwActive;
+    }
+    if is_systemd_service_active("firewalld") {
+        if let Ok(out) = std::process::Command::new("firewall-cmd")
+            .arg("--list-ports")
+            .output()
+        {
+            if out.status.success() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if parse_firewalld_ports(&stdout, tcp_port, udp_port) {
+                    return FirewallStatus::LinuxOk { name: "firewalld" };
+                }
+            }
+        }
+        return FirewallStatus::FirewalldActive;
+    }
+    FirewallStatus::NoneOrInactive
+}
+
+#[cfg(target_os = "linux")]
 fn is_systemd_service_active(unit: &str) -> bool {
     std::process::Command::new("systemctl")
         .args(["is-active", "--quiet", unit])
@@ -508,14 +708,42 @@ mod tests {
 
     #[test]
     fn parses_windows_firewall_probe_ok() {
-        let s = parse_windows_firewall_probe("Private|Wi-Fi|HomeNet|True|True\r\n");
+        let s = parse_windows_firewall_probe("Private|Wi-Fi|HomeNet|True|True|False\r\n");
         assert_eq!(
             s,
             FirewallStatus::WindowsOk {
                 profile: "Private".to_string(),
                 network_name: "HomeNet".to_string(),
+                interface_alias: "Wi-Fi".to_string(),
+                is_public: false,
             }
         );
+    }
+
+    #[test]
+    fn parses_windows_firewall_probe_overly_broad() {
+        let s = parse_windows_firewall_probe("Public|Wi-Fi|PRAVAT|False|False|True\r\n");
+        assert_eq!(
+            s,
+            FirewallStatus::WindowsNeedsFix {
+                profile: "Public".to_string(),
+                network_name: "PRAVAT".to_string(),
+                interface_alias: "Wi-Fi".to_string(),
+                is_public: true,
+                has_tcp_rule: false,
+                has_udp_rule: false,
+                overly_broad: true,
+            }
+        );
+        let broad_even_with_scoped =
+            parse_windows_firewall_probe("Private|Wi-Fi|Home|True|True|True\r\n");
+        assert!(matches!(
+            broad_even_with_scoped,
+            FirewallStatus::WindowsNeedsFix {
+                overly_broad: true,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -530,23 +758,90 @@ mod tests {
                 is_public: true,
                 has_tcp_rule: false,
                 has_udp_rule: false,
+                overly_broad: false,
             }
         );
     }
 
     #[test]
     fn parses_windows_firewall_probe_partial_or_empty() {
-        let partial = parse_windows_firewall_probe("Private|Wi-Fi|Home|True|False");
+        let partial = parse_windows_firewall_probe("DomainAuthenticated|Ethernet|Corp|True|False");
         assert!(matches!(
             partial,
             FirewallStatus::WindowsNeedsFix {
                 has_tcp_rule: true,
                 has_udp_rule: false,
                 is_public: false,
+                overly_broad: false,
                 ..
             }
         ));
         let empty = parse_windows_firewall_probe("");
         assert!(matches!(empty, FirewallStatus::WindowsNeedsFix { .. }));
+    }
+
+    #[test]
+    fn windows_profile_arg_avoids_unconditional_public() {
+        assert_eq!(windows_firewall_profile_arg("Private", false), "private");
+        assert_eq!(
+            windows_firewall_profile_arg("DomainAuthenticated", false),
+            "domain,private"
+        );
+        assert_eq!(windows_firewall_profile_arg("Public", true), "private");
+        assert_eq!(
+            windows_firewall_profile_arg("Public", false),
+            "private,public"
+        );
+    }
+
+    #[test]
+    fn windows_firewall_script_scopes_program_and_checks_exit_codes() {
+        assert!(build_windows_firewall_script("", 47890, 47891, "private", false, "").is_err());
+        let script = build_windows_firewall_script(
+            r"D:\Program Files\LiteLink\litelink-desktop.exe",
+            47890,
+            47891,
+            "domain,private",
+            false,
+            "",
+        )
+        .expect("script should build");
+        assert!(script.contains("$ErrorActionPreference = 'Stop'"));
+        assert!(script.contains(r"$exe = 'D:\Program Files\LiteLink\litelink-desktop.exe'"));
+        assert_eq!(script.matches("\"program=$exe\"").count(), 2);
+        assert_eq!(script.matches("$LASTEXITCODE -ne 0").count(), 4);
+        assert!(script.contains("\"profile=domain,private\""));
+    }
+
+    #[test]
+    fn parses_ufw_status_variants() {
+        assert_eq!(
+            parse_ufw_status("Status: inactive\n", 47890, 47891),
+            Some(FirewallStatus::NoneOrInactive)
+        );
+        let active_missing = "Status: active\n\nTo Action From\n-- ------ ----\n22/tcp ALLOW Anywhere\n47890/tcp DENY Anywhere\n";
+        assert_eq!(
+            parse_ufw_status(active_missing, 47890, 47891),
+            Some(FirewallStatus::UfwActive)
+        );
+        let active_allowed = "Status: active\n47890/tcp ALLOW Anywhere\n47891/udp ALLOW Anywhere\n";
+        assert_eq!(
+            parse_ufw_status(active_allowed, 47890, 47891),
+            Some(FirewallStatus::LinuxOk { name: "UFW" })
+        );
+        let active_range = "Status: active\n47890:47892 ALLOW Anywhere\n";
+        assert_eq!(
+            parse_ufw_status(active_range, 47890, 47891),
+            Some(FirewallStatus::LinuxOk { name: "UFW" })
+        );
+        assert_eq!(parse_ufw_status("", 47890, 47891), None);
+    }
+
+    #[test]
+    fn parses_firewalld_ports_variants() {
+        assert!(parse_firewalld_ports("47890/tcp 47891/udp", 47890, 47891));
+        assert!(parse_firewalld_ports("47890-47892/tcp 47890-47892/udp", 47890, 47891));
+        assert!(!parse_firewalld_ports("47890/tcp", 47890, 47891));
+        assert!(!parse_firewalld_ports("", 47890, 47891));
     }
 }

@@ -1,6 +1,24 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::state::{unix_now, AppState, BluetoothDeviceInfo};
+
+static SCAN_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct ScanGuard;
+
+impl Drop for ScanGuard {
+    fn drop(&mut self) {
+        SCAN_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
+fn try_acquire_scan() -> Option<ScanGuard> {
+    SCAN_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .ok()
+        .map(|_| ScanGuard)
+}
 
 #[cfg(target_os = "windows")]
 mod win_bt {
@@ -153,29 +171,136 @@ fn is_phone_class(class_of_device: u32) -> bool {
     ((class_of_device >> 8) & 0x1F) == 0x02
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn is_valid_bt_addr(addr: &str) -> bool {
+    let bytes = addr.as_bytes();
+    bytes.len() == 17
+        && bytes.iter().enumerate().all(|(i, b)| {
+            if i % 3 == 2 {
+                *b == b':'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
 #[cfg(target_os = "linux")]
 mod linux_bt {
-    use std::process::Command;
+    use std::collections::HashMap;
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    use super::is_valid_bt_addr;
+
+    const MAX_STDOUT_BYTES: u64 = 64 * 1024;
+    const INFO_CACHE_TTL: Duration = Duration::from_secs(30);
+    const MAX_INFO_CACHE_ENTRIES: usize = 64;
+    const MAX_DEVICES_QUERIED: usize = 32;
+
+    static INFO_CACHE: OnceLock<Mutex<HashMap<String, (Instant, bool, bool, bool)>>> =
+        OnceLock::new();
+
+    fn run_cmd_with_timeout(
+        program: &str,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<String, String> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("{program} unavailable: {e}"))?;
+
+        let stdout_pipe = child.stdout.take();
+        let reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(out) = stdout_pipe {
+                let _ = out.take(MAX_STDOUT_BYTES).read_to_end(&mut buf);
+            }
+            buf
+        });
+
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let _ = reader.join();
+                        return Err(format!("{program} timed out after {}s", timeout.as_secs()));
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return Err(format!("{program} wait error: {e}"));
+                }
+            }
+        };
+
+        let bytes = reader.join().unwrap_or_default();
+        if !status.success() {
+            return Err(format!("{program} exited with status {status}"));
+        }
+        Ok(String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    fn lookup_info_cached(addr: &str, bypass_cache: bool) -> (bool, bool, bool) {
+        let cache = INFO_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let now = Instant::now();
+        if !bypass_cache {
+            let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(&(fetched_at, is_phone, connected, paired)) = guard.get(addr) {
+                if now.saturating_duration_since(fetched_at) < INFO_CACHE_TTL {
+                    return (is_phone, connected, paired);
+                }
+            }
+        }
+
+        let info_text = run_cmd_with_timeout("bluetoothctl", &["info", addr], Duration::from_secs(4))
+            .unwrap_or_default();
+        let connected = info_text.contains("Connected: yes");
+        let paired = info_text.contains("Paired: yes");
+        let is_phone = info_text.to_lowercase().contains("icon: phone");
+
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, (t, _, _, _)| now.saturating_duration_since(*t) < INFO_CACHE_TTL * 2);
+        if guard.len() >= MAX_INFO_CACHE_ENTRIES {
+            if let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, (t, _, _, _))| *t)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest_key);
+            }
+        }
+        guard.insert(addr.to_string(), (now, is_phone, connected, paired));
+        (is_phone, connected, paired)
+    }
 
     pub fn list_bluetooth_devices(
         include_inquiry: bool,
     ) -> Result<Vec<(String, String, bool, bool, bool)>, String> {
         if include_inquiry {
-            let _ = Command::new("bluetoothctl")
-                .args(["--timeout", "3", "scan", "on"])
-                .output();
+            let _ = run_cmd_with_timeout(
+                "bluetoothctl",
+                &["--timeout", "3", "scan", "on"],
+                Duration::from_secs(8),
+            );
         }
-        let out = Command::new("bluetoothctl")
-            .arg("devices")
-            .output()
-            .map_err(|e| format!("bluetoothctl unavailable: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("bluetoothctl exited with status {}", out.status));
-        }
+        let text =
+            run_cmd_with_timeout("bluetoothctl", &["devices"], Duration::from_secs(5))?;
 
-        let text = String::from_utf8_lossy(&out.stdout);
         let mut results = Vec::new();
-        for line in text.lines() {
+        for line in text.lines().take(MAX_DEVICES_QUERIED) {
             // Format: "Device AA:BB:CC:DD:EE:FF vivo T4 5G"
             let Some(rest) = line.strip_prefix("Device ") else {
                 continue;
@@ -184,16 +309,11 @@ mod linux_bt {
             let Some(addr) = parts.next() else {
                 continue;
             };
+            if !is_valid_bt_addr(addr) {
+                continue;
+            }
             let name = parts.next().unwrap_or(addr).trim().to_string();
-
-            let info_text = Command::new("bluetoothctl")
-                .args(["info", addr])
-                .output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-                .unwrap_or_default();
-            let connected = info_text.contains("Connected: yes");
-            let paired = info_text.contains("Paired: yes");
-            let is_phone = info_text.to_lowercase().contains("icon: phone");
+            let (is_phone, connected, paired) = lookup_info_cached(addr, include_inquiry);
             results.push((name, addr.to_string(), is_phone, connected, paired));
         }
         Ok(results)
@@ -278,7 +398,14 @@ fn scan_bluetooth_inner(state: &AppState, include_inquiry: bool) -> bool {
 }
 
 /// Perform an immediate Bluetooth scan (uses zero extra crates and minimal RAM).
+/// Guarded by a single-flight `AtomicBool` so repeated clicks cannot spawn overlapping scans.
 pub fn scan_bluetooth_now(state: &AppState, include_inquiry: bool) {
+    let Some(_guard) = try_acquire_scan() else {
+        if include_inquiry {
+            state.push_activity("Bluetooth scan already in progress…");
+        }
+        return;
+    };
     let _ = scan_bluetooth_inner(state, include_inquiry);
 }
 
@@ -288,15 +415,25 @@ pub fn spawn_bluetooth_watcher(state: AppState) {
     std::thread::Builder::new()
         .name("litelink-bluetooth".to_string())
         .spawn(move || {
-            let normal_interval = Duration::from_secs(6);
-            let mut backoff = Duration::from_secs(10);
+            let normal_interval = if cfg!(target_os = "linux") {
+                Duration::from_secs(15)
+            } else {
+                Duration::from_secs(6)
+            };
+            let mut backoff = Duration::from_secs(15);
             let max_backoff = Duration::from_secs(300);
             let mut failing = false;
 
             loop {
-                if scan_bluetooth_inner(&state, false) {
+                let Some(guard) = try_acquire_scan() else {
+                    std::thread::sleep(normal_interval);
+                    continue;
+                };
+                let ok = scan_bluetooth_inner(&state, false);
+                drop(guard);
+                if ok {
                     failing = false;
-                    backoff = Duration::from_secs(10);
+                    backoff = Duration::from_secs(15);
                     std::thread::sleep(normal_interval);
                 } else {
                     if !failing {
@@ -309,4 +446,27 @@ pub fn spawn_bluetooth_watcher(state: AppState) {
             }
         })
         .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_bluetooth_addresses() {
+        assert!(is_valid_bt_addr("AA:BB:CC:DD:EE:FF"));
+        assert!(is_valid_bt_addr("01:23:45:67:89:ab"));
+        assert!(!is_valid_bt_addr("--help"));
+        assert!(!is_valid_bt_addr("AA:BB:CC:DD:EE"));
+        assert!(!is_valid_bt_addr("ZZ:BB:CC:DD:EE:FF"));
+    }
+
+    #[test]
+    fn scan_guard_prevents_overlap() {
+        let g1 = try_acquire_scan();
+        assert!(g1.is_some());
+        assert!(try_acquire_scan().is_none());
+        drop(g1);
+        assert!(try_acquire_scan().is_some());
+    }
 }

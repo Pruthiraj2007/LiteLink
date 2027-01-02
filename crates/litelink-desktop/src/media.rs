@@ -1,5 +1,45 @@
 //! Native cross-platform media key, now-playing metadata & PC ring helpers.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const RING_COOLDOWN: Duration = Duration::from_secs(2);
+static RING_ACTIVE: AtomicBool = AtomicBool::new(false);
+static LAST_RING_AT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+
+struct RingGuard;
+
+impl Drop for RingGuard {
+    fn drop(&mut self) {
+        if let Some(cell) = LAST_RING_AT.get() {
+            *cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        }
+        RING_ACTIVE.store(false, Ordering::Release);
+    }
+}
+
+fn try_acquire_ring_guard() -> Option<RingGuard> {
+    if RING_ACTIVE
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return None;
+    }
+    let cell = LAST_RING_AT.get_or_init(|| Mutex::new(None));
+    let mut last = cell.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if let Some(prev) = *last {
+        if now.saturating_duration_since(prev) < RING_COOLDOWN {
+            RING_ACTIVE.store(false, Ordering::Release);
+            return None;
+        }
+    }
+    *last = Some(now);
+    drop(last);
+    Some(RingGuard)
+}
+
 /// Now-playing metadata reported by the desktop OS to connected phones.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PcMediaInfo {
@@ -70,15 +110,31 @@ pub fn friendly_app_name(raw: &str) -> String {
     }
 }
 
-/// Parse pipe-separated `status|app|title|artist` output from Linux `playerctl`.
+/// Parse `status\x1fapp\x1ftitle\x1fartist` (preferred unit-separator format from Linux
+/// `playerctl`) or legacy pipe-separated `status|app|title|artist` output.
+/// When falling back to `|`, splits from the right for `artist` so `|` inside a song
+/// title does not shift into the artist field.
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub fn parse_playerctl_output(raw: &str) -> Option<PcMediaInfo> {
     let line = raw.lines().find(|l| !l.trim().is_empty())?;
-    let mut parts = line.splitn(4, '|');
-    let status = parts.next()?.trim();
-    let app_raw = parts.next().unwrap_or("").trim();
-    let title = parts.next().unwrap_or("").trim().to_string();
-    let artist = parts.next().unwrap_or("").trim().to_string();
+    let (status, app_raw, title, artist) = if line.contains('\x1f') {
+        let mut parts = line.splitn(4, '\x1f');
+        let status = parts.next()?.trim();
+        let app_raw = parts.next().unwrap_or("").trim();
+        let title = parts.next().unwrap_or("").trim().to_string();
+        let artist = parts.next().unwrap_or("").trim().to_string();
+        (status, app_raw, title, artist)
+    } else {
+        let mut parts = line.splitn(3, '|');
+        let status = parts.next()?.trim();
+        let app_raw = parts.next().unwrap_or("").trim();
+        let rest = parts.next().unwrap_or("");
+        let (title, artist) = match rest.rsplit_once('|') {
+            Some((t, a)) => (t.trim().to_string(), a.trim().to_string()),
+            None => (rest.trim().to_string(), String::new()),
+        };
+        (status, app_raw, title, artist)
+    };
     if title.is_empty() && artist.is_empty() {
         return None;
     }
@@ -103,7 +159,7 @@ pub fn read_pc_media_info() -> Option<PcMediaInfo> {
             .args([
                 "metadata",
                 "--format",
-                "{{status}}|{{playerName}}|{{title}}|{{artist}}",
+                "{{status}}\x1f{{playerName}}\x1f{{title}}\x1f{{artist}}",
             ])
             .output()
             .ok()?;
@@ -127,17 +183,77 @@ mod win_media {
     };
     use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
-    #[link(name = "user32")]
-    extern "system" {
-        fn keybd_event(b_vk: u8, b_scan: u8, dw_flags: u32, dw_extra_info: usize);
-        fn MapVirtualKeyW(u_code: u32, u_map_type: u32) -> u32;
-        fn MessageBeep(u_type: u32) -> i32;
-    }
-
+    const INPUT_KEYBOARD: u32 = 1;
     // Extended key flag + real scan code are required for Spotify Desktop and
     // Chromium/Electron media players to reliably handle global media keys.
     const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
     const KEYEVENTF_KEYUP: u32 = 0x0002;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct MOUSEINPUT {
+        dx: i32,
+        dy: i32,
+        mouse_data: u32,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct KEYBDINPUT {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct HARDWAREINPUT {
+        u_msg: u32,
+        w_param_l: u16,
+        w_param_h: u16,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    union INPUT_0 {
+        mi: MOUSEINPUT,
+        ki: KEYBDINPUT,
+        hi: HARDWAREINPUT,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub(super) struct INPUT {
+        r#type: u32,
+        anonymous: INPUT_0,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn SendInput(c_inputs: u32, p_inputs: *const INPUT, cb_size: i32) -> u32;
+        fn MapVirtualKeyW(u_code: u32, u_map_type: u32) -> u32;
+        fn MessageBeep(u_type: u32) -> i32;
+    }
+
+    fn keyboard_input(vk: u16, scan: u16, flags: u32) -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    w_vk: vk,
+                    w_scan: scan,
+                    dw_flags: flags,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        }
+    }
 
     pub fn read_current_session() -> Option<PcMediaInfo> {
         // Safe to call repeatedly on a thread; S_FALSE / RPC_E_CHANGED_MODE are harmless.
@@ -179,26 +295,29 @@ mod win_media {
             return false;
         }
         unsafe {
-            let scan = MapVirtualKeyW(vk as u32, 0) as u8;
-            keybd_event(vk, scan, KEYEVENTF_EXTENDEDKEY, 0);
+            let scan = MapVirtualKeyW(vk as u32, 0) as u16;
+            let down = keyboard_input(vk as u16, scan, KEYEVENTF_EXTENDEDKEY);
+            let up = keyboard_input(vk as u16, scan, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+            let cb_size = std::mem::size_of::<INPUT>() as i32;
+            let sent_down = SendInput(1, &down, cb_size);
             std::thread::sleep(std::time::Duration::from_millis(25));
-            keybd_event(vk, scan, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
+            let sent_up = SendInput(1, &up, cb_size);
+            sent_down == 1 && sent_up == 1
         }
-        true
     }
 
-    pub fn play_ring_chime() {
-        std::thread::Builder::new()
+    pub fn play_ring_chime(guard: super::RingGuard) {
+        let _ = std::thread::Builder::new()
             .name("litelink-ring".to_string())
-            .spawn(|| {
+            .spawn(move || {
+                let _guard = guard;
                 for _ in 0..5 {
                     unsafe {
                         let _ = MessageBeep(0x30); // MB_ICONEXCLAMATION
                     }
                     std::thread::sleep(std::time::Duration::from_millis(650));
                 }
-            })
-            .ok();
+            });
     }
 }
 
@@ -265,14 +384,20 @@ pub fn handle_pc_media_command(action: &str) -> bool {
 }
 
 /// Trigger an audible PC alert so the user can locate their computer from their phone.
+/// Protected by a single-flight guard and 2s cooldown so repeated WS requests cannot
+/// spawn overlapping chimes or unbounded threads.
 pub fn trigger_pc_ring() {
+    let Some(guard) = try_acquire_ring_guard() else {
+        return;
+    };
     #[cfg(target_os = "windows")]
-    win_media::play_ring_chime();
+    win_media::play_ring_chime(guard);
     #[cfg(target_os = "linux")]
     {
         let _ = std::thread::Builder::new()
             .name("litelink-ring".to_string())
-            .spawn(|| {
+            .spawn(move || {
+                let _guard = guard;
                 for _ in 0..4 {
                     let ok = run_cmd("canberra-gtk-play", &["-i", "bell"])
                         || run_cmd(
@@ -286,6 +411,10 @@ pub fn trigger_pc_ring() {
                     std::thread::sleep(std::time::Duration::from_millis(650));
                 }
             });
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        drop(guard);
     }
 }
 
@@ -319,9 +448,38 @@ mod tests {
                 playing: true,
             }
         );
+        let piped_title =
+            parse_playerctl_output("Playing|spotify|Track | Live Edit|Artist Name\n").unwrap();
+        assert_eq!(piped_title.title, "Track | Live Edit");
+        assert_eq!(piped_title.artist, "Artist Name");
+
+        let us_fmt =
+            parse_playerctl_output("Playing\x1fspotify\x1fSong | Part 1\x1fBand | Duo\n").unwrap();
+        assert_eq!(us_fmt.title, "Song | Part 1");
+        assert_eq!(us_fmt.artist, "Band | Duo");
+
         let paused = parse_playerctl_output("Paused|chromium|Demo|Artist|Extra");
         assert!(paused.is_some());
         assert!(!paused.unwrap().playing);
         assert!(parse_playerctl_output("Stopped|vlc||").is_none());
+    }
+
+    #[test]
+    fn ring_guard_is_single_flight() {
+        let first = try_acquire_ring_guard();
+        assert!(first.is_some());
+        assert!(try_acquire_ring_guard().is_none());
+        drop(first);
+        // Immediate re-trigger is rejected by the 2s cooldown.
+        assert!(try_acquire_ring_guard().is_none());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn send_input_struct_matches_win32_size() {
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(std::mem::size_of::<win_media::INPUT>(), 40);
+        #[cfg(target_pointer_width = "32")]
+        assert_eq!(std::mem::size_of::<win_media::INPUT>(), 28);
     }
 }

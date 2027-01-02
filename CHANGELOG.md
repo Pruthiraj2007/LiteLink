@@ -6,18 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
-## [v1.0.14] - 2027-01-01
+## [v1.0.14] - 2027-01-02
 
 ### Added
 - **Paired Device Renaming (Desktop & Android):** Assign persistent local nicknames (`custom_name` / `display_name`) with 1-tap **Reset** on Desktop (**Connect** & **Settings**) and Android (**Connect**). Nicknames survive remote updates and re-pairs without disconnecting the WebSocket.
-- **Bidirectional File Transfer Cancellation (Desktop & Android):** Added `CancelTransfer` protocol messages and **Cancel** buttons on Desktop (**bottom status strip**, **Home**, **Files**) and Android (**Home**, **Files**, and **Notification Shade**). Aborts active 64 KB HTTP streams immediately and deletes partial files on disk.
+- **Bidirectional File Transfer Cancellation (Desktop & Android):** Added `CancelTransfer` protocol messages (with optional `transfer_id` & `X-Transfer-Id` header) and **Cancel** buttons on Desktop (**bottom status strip**, **Home**, **Files**) and Android (**Home**, **Files**, and **Notification Shade**). Aborts active 64 KB HTTP streams immediately and deletes partial files on disk.
 - **Minimal Android Notification Center Hub:** Clean ongoing status showing only the **PC name + PC battery indicator** when idle — no phone battery, no clipboard clutter, and no duplicate app name. Always-visible contextual action buttons (**Push Clip**, **Send File**, **Ring PC** when connected; **Reconnect**, **Connect**, **Refresh** when offline; **Pair PC** when unpaired; **Cancel** during transfers), plus an automatic **PC Media Controls** card (**Prev / Play-Pause / Next**) toggleable in **Settings → Notifications**.
 - **5 Selectable PC Battery Designs (Android):** Choose between **Airy Bar**, **Circular Ring**, **Fuel Cells**, **Battery Icon**, and **Fill-Sweep Pill** with live 60% previews in **Settings → Appearance** — updates both the **Home** hero card and the **Android notification shade** (`Bitmap` gauge adapting to dark/light themes) immediately.
 - **Side-by-Side Android Beta Build Variant:** Added `beta` buildType (`dev.litelink.android.beta`, label **LiteLink Beta**) and optional `workflow_dispatch` `build_type` input in `.github/workflows/android-apk.yml`.
+- **Windows Install & Save Location Pickers:** Set `DisableDirPage=no` in `LiteLink.iss`, added `-InstallDir` + interactive prompt in `install.ps1`, and added **Change…** folder pickers for **Downloads** & **Outbox** in Desktop **Settings → Transfers** (safely re-seeding `folder_watch` on change).
 
 ### Fixed
+- **Security & Firewall Hardening:** Program-scoped Windows Firewall rules (`program=litelink-desktop.exe`) with `Public` Wi-Fi warnings and `Domain` profile support, loopback IPC CSRF secret (`x-litelink-local-secret`) for `/api/internal/*`, auth checks before Axum body/WS extractors, rate limiting/caps on `/api/pair/request` & `/api/pair/qr`, Linux `0600` `config.json`, `0700` updater cache dir with symlink refusal & launch-time SHA-256 re-verification, and `android/key.properties` in `.gitignore`.
+- **Transfers, Runtime & Sync Reliability:** Partial upload cleanup in `TransferGuard::drop`, `tokio::select!` upload cancel, Android per-transfer `ConcurrentHashMap`, `streamingFileBody` `isOneShot`, API 26–28 `WRITE_EXTERNAL_STORAGE` + legacy partial cleanup, offloaded blocking clipboard/media/power calls off Tokio, single-flight `ring_pc` & Bluetooth scans, sole `LiteLinkService` ownership of `DiscoveryClient.listenLoop`, `probePc` URL validation, clipboard echo/local-only copy fixes, `SendInput` migration, and Windows headless→GUI handoff.
+- **UI, Accessibility & Notification Fixes:** Fixed Android Changelog version clipping, OriginOS `AUTOGROUP_SUMMARY` collapse, live `"Granted"` permission display, mirrored service alert & duplicate title filtering (`LL-40`), orphaned media notification cleanup (`LL-42`), Windows UIA roles/labels, WCAG ≥4.5:1 contrast across all 7 desktop themes, Bento/narrow-window overflows, `"Pull Phone Clip"` label, idle repaint spin, `Unpair`/`Clear` confirm dialogs, and light/dark splash styles.
 - Added missing **`mute`** (`ADJUST_TOGGLE_MUTE`) handling inside `NotificationMirrorService.tryControlActiveMedia`.
-- Settings → Sync ADB command now uses `BuildConfig.APPLICATION_ID` dynamically.
+- Settings → Sync ADB command now uses `BuildConfig.APPLICATION_ID` dynamically and uses PowerShell-safe syntax.
 
 ---
 

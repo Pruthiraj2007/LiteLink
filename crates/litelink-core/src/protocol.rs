@@ -102,6 +102,8 @@ pub enum ServerMessage {
     },
     CancelTransfer {
         file_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transfer_id: Option<String>,
     },
     DismissNotification {
         id: String,
@@ -175,6 +177,8 @@ pub enum ClientMessage {
     RingPc,
     CancelTransfer {
         file_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transfer_id: Option<String>,
     },
     PcMediaCommand {
         action: String, // "play_pause" | "next" | "prev" | "vol_up" | "vol_down" | "mute"

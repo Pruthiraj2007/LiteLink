@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -41,6 +42,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,10 +63,18 @@ import dev.litelink.android.ui.common.PcBatteryIndicator
 fun AppearanceSection(
     themeMode: String,
     batteryStyle: String,
+    successColor: Color = Color.Unspecified,
     onSelectTheme: (String) -> Unit,
     onSelectBatteryStyle: (String) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val resolvedSuccess = if (successColor != Color.Unspecified) {
+        successColor
+    } else if (cs.background.luminance() > 0.5f) {
+        LiteLinkColors.SuccessLight
+    } else {
+        LiteLinkColors.SuccessDark
+    }
     AiryCard(cornerRadius = 18.dp) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Theme Palette", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onSurface)
@@ -103,7 +114,7 @@ fun AppearanceSection(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    opt.label.split(" ").first(),
+                                    if (opt.id == "emerald") "Emerald" else opt.label.split(" ").first(),
                                     fontSize = 13.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     color = if (selected) cs.onPrimaryContainer else cs.onSurface,
@@ -117,7 +128,6 @@ fun AppearanceSection(
                             }
                         }
                     }
-                    if (rowItems.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -178,7 +188,7 @@ fun AppearanceSection(
                         style = style,
                         percent = 60,
                         isCharging = false,
-                        successColor = LiteLinkColors.SuccessLight,
+                        successColor = resolvedSuccess,
                         compact = true
                     )
                 }
@@ -192,15 +202,58 @@ fun DeviceSection(
     deviceName: String,
     hasCustomName: Boolean,
     hasPairedPc: Boolean,
+    pairedPcName: String? = null,
+    runtimePermsGranted: Boolean = false,
+    missingPermsSummary: String? = null,
+    successColor: Color = Color.Unspecified,
     onSaveDeviceName: (String) -> Unit,
     onResetDeviceName: () -> Unit,
     onRequestPerms: () -> Unit,
     onUnpair: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val resolvedSuccess = if (successColor != Color.Unspecified) {
+        successColor
+    } else if (cs.background.luminance() > 0.5f) {
+        LiteLinkColors.SuccessLight
+    } else {
+        LiteLinkColors.SuccessDark
+    }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var showUnpairDialog by remember { mutableStateOf(false) }
     var draftName by remember(deviceName) { mutableStateOf(deviceName) }
     var validationError by remember { mutableStateOf<String?>(null) }
+
+    if (showUnpairDialog) {
+        AlertDialog(
+            onDismissRequest = { showUnpairDialog = false },
+            title = { Text("Unpair PC?") },
+            text = {
+                Text(
+                    "Disconnect from ${pairedPcName ?: "your paired PC"}? You will need to scan the QR code or enter a PIN again to reconnect."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showUnpairDialog = false
+                        onUnpair()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = cs.error,
+                        contentColor = cs.onError
+                    )
+                ) {
+                    Text("Unpair")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnpairDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     if (showRenameDialog) {
         AlertDialog(
@@ -314,13 +367,47 @@ fun DeviceSection(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Runtime Permissions", fontWeight = FontWeight.SemiBold, color = cs.onSurface)
-                    Text("Notifications & Bluetooth discovery", fontSize = 12.sp, color = cs.onSurfaceVariant)
+                    Text(
+                        when {
+                            runtimePermsGranted && Build.VERSION.SDK_INT <= Build.VERSION_CODES.P ->
+                                "Notifications, Bluetooth, Camera & storage"
+                            runtimePermsGranted ->
+                                "Notifications, Bluetooth & Camera"
+                            !missingPermsSummary.isNullOrBlank() ->
+                                missingPermsSummary
+                            else ->
+                                "Notifications, Bluetooth & Camera"
+                        },
+                        fontSize = 12.sp,
+                        color = cs.onSurfaceVariant
+                    )
                 }
-                TextButton(onClick = onRequestPerms) { Text("Grant") }
+                Spacer(Modifier.width(10.dp))
+                if (runtimePermsGranted) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.CheckCircle,
+                            contentDescription = "All runtime permissions granted",
+                            tint = resolvedSuccess,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            "Granted",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = resolvedSuccess,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                } else {
+                    TextButton(onClick = onRequestPerms) { Text("Grant") }
+                }
             }
             if (hasPairedPc) {
                 HorizontalDivider(color = cs.outlineVariant)
-                TextButton(onClick = onUnpair, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = { showUnpairDialog = true }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = cs.error)
                     Spacer(Modifier.width(8.dp))
                     Text("Unpair PC", color = cs.error)
@@ -470,7 +557,8 @@ fun SyncSection(
 
     if (Build.VERSION.SDK_INT >= 35) {
         val pkg = BuildConfig.APPLICATION_ID
-        val adbCmd = "adb shell cmd appops set $pkg CONTROL_AUDIO allow && adb shell cmd appops set $pkg CONTROL_AUDIO_PARTIAL allow"
+        val psCmd = "adb shell cmd appops set $pkg CONTROL_AUDIO allow; adb shell cmd appops set $pkg CONTROL_AUDIO_PARTIAL allow"
+        val bashCmd = "adb shell cmd appops set $pkg CONTROL_AUDIO allow && adb shell cmd appops set $pkg CONTROL_AUDIO_PARTIAL allow"
         AiryCard(cornerRadius = 18.dp) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Background Volume Control (Android 16+)", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = cs.onSurface)
@@ -479,6 +567,7 @@ fun SyncSection(
                     fontSize = 12.sp,
                     color = cs.onSurfaceVariant
                 )
+                Text("PowerShell 5.1+ / macOS / Linux", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = cs.onSurfaceVariant)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -486,13 +575,29 @@ fun SyncSection(
                         .background(cs.surfaceContainerLow)
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
-                    Text(adbCmd, fontSize = 11.sp, color = cs.onSurface)
+                    Text(psCmd, fontSize = 11.sp, color = cs.onSurface)
                 }
                 OutlinedButton(
-                    onClick = { onCopyText(adbCmd, "ADB command") },
+                    onClick = { onCopyText(psCmd, "PowerShell ADB command") },
                     shape = RoundedCornerShape(99.dp)
                 ) {
-                    Text("Copy ADB Command", fontSize = 12.sp)
+                    Text("Copy PowerShell Command", fontSize = 12.sp)
+                }
+                Text("Windows cmd / bash", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = cs.onSurfaceVariant)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(cs.surfaceContainerLow)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(bashCmd, fontSize = 11.sp, color = cs.onSurface)
+                }
+                OutlinedButton(
+                    onClick = { onCopyText(bashCmd, "cmd/bash ADB command") },
+                    shape = RoundedCornerShape(99.dp)
+                ) {
+                    Text("Copy cmd/bash Command", fontSize = 12.sp)
                 }
             }
         }
@@ -513,8 +618,22 @@ fun UpdatesSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Software Updates", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onSurface)
-                Text("v${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = cs.primary, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Software Updates",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    color = cs.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "v${BuildConfig.VERSION_NAME}",
+                    fontSize = 12.sp,
+                    color = cs.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
             when (updateState) {
                 AndroidUpdateState.Idle -> {
@@ -535,7 +654,7 @@ fun UpdatesSection(
                     OutlinedButton(onClick = onCheckUpdate, shape = RoundedCornerShape(99.dp)) { Text("Check Again") }
                 }
                 is AndroidUpdateState.Available -> {
-                    Text("New version available: v${updateState.version}", fontWeight = FontWeight.SemiBold, color = LiteLinkColors.AccentAmber)
+                    Text("New version available: v${updateState.version}", fontWeight = FontWeight.SemiBold, color = cs.secondary)
                     if (updateState.notes.isNotBlank()) Text(updateState.notes, fontSize = 12.sp, color = cs.onSurfaceVariant)
                     Button(onClick = { onOpenUrl(updateState.pageUrl) }, shape = RoundedCornerShape(99.dp)) { Text("Download v${updateState.version}") }
                 }
@@ -563,8 +682,22 @@ fun ChangelogSection() {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(entry.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = cs.onSurface)
-                        Text("v${entry.version}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = cs.primary)
+                        Text(
+                            entry.title,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            color = cs.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            "v${entry.version}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.primary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     entry.highlights.forEach { line ->
                         Text("• $line", fontSize = 12.5.sp, color = cs.onSurfaceVariant)

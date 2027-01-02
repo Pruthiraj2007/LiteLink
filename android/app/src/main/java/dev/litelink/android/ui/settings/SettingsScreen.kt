@@ -16,8 +16,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import dev.litelink.android.AndroidUpdateState
+import dev.litelink.android.LiteLinkColors
 import dev.litelink.android.MirroredNotifItem
 
 enum class SettingsTab(val label: String) {
@@ -40,6 +43,10 @@ fun SettingsScreen(
     notifMediaControls: Boolean,
     batteryUnrestricted: Boolean,
     hasPairedPc: Boolean,
+    pairedPcName: String? = null,
+    runtimePermsGranted: Boolean = false,
+    missingPermsSummary: String? = null,
+    successColor: Color = Color.Unspecified,
     updateState: AndroidUpdateState,
     mirroredNotifs: List<MirroredNotifItem>,
     onSelectTheme: (String) -> Unit,
@@ -59,6 +66,13 @@ fun SettingsScreen(
     onUnpair: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val resolvedSuccess = if (successColor != Color.Unspecified) {
+        successColor
+    } else if (cs.background.luminance() > 0.5f) {
+        LiteLinkColors.SuccessLight
+    } else {
+        LiteLinkColors.SuccessDark
+    }
     var activeTab by remember { mutableStateOf(SettingsTab.Appearance) }
 
     Row(
@@ -93,6 +107,7 @@ fun SettingsScreen(
         SettingsTab.Appearance -> AppearanceSection(
             themeMode = themeMode,
             batteryStyle = batteryStyle,
+            successColor = resolvedSuccess,
             onSelectTheme = onSelectTheme,
             onSelectBatteryStyle = onSelectBatteryStyle
         )
@@ -101,6 +116,10 @@ fun SettingsScreen(
             deviceName = deviceName,
             hasCustomName = hasCustomName,
             hasPairedPc = hasPairedPc,
+            pairedPcName = pairedPcName,
+            runtimePermsGranted = runtimePermsGranted,
+            missingPermsSummary = missingPermsSummary,
+            successColor = resolvedSuccess,
             onSaveDeviceName = onSaveDeviceName,
             onResetDeviceName = onResetDeviceName,
             onRequestPerms = onRequestPerms,

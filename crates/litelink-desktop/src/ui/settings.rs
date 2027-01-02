@@ -130,7 +130,7 @@ impl LiteLinkApp {
             ui.add_space(SPACE_SM);
             ui.horizontal_wrapped(|ui| {
                 ui.label("Device name:");
-                ui.text_edit_singleline(&mut self.device_name_draft);
+                ui.add(egui::TextEdit::singleline(&mut self.device_name_draft).char_limit(48));
                 if primary_btn(ui, pal, "Save").clicked()
                     && !self.device_name_draft.trim().is_empty()
                 {
@@ -392,6 +392,21 @@ impl LiteLinkApp {
                         .size(12.0)
                         .color(pal.text_primary),
                 );
+                if secondary_btn(ui, pal, "Change…").clicked() {
+                    if let Some(folder) = rfd::FileDialog::new()
+                        .set_title("Choose folder for received files")
+                        .set_directory(&cfg.download_dir)
+                        .pick_folder()
+                    {
+                        let next_dir = folder.to_string_lossy().to_string();
+                        if !next_dir.is_empty() {
+                            cfg.download_dir = next_dir.clone();
+                            self.state.update_config(|c| c.download_dir = next_dir.clone());
+                            self.state
+                                .push_activity(format!("Downloads folder set to {next_dir}"));
+                        }
+                    }
+                }
                 if secondary_btn(ui, pal, "Open").clicked() {
                     let _ = open::that(&cfg.download_dir);
                 }
@@ -404,6 +419,21 @@ impl LiteLinkApp {
                         .size(12.0)
                         .color(pal.text_primary),
                 );
+                if secondary_btn(ui, pal, "Change…").clicked() {
+                    if let Some(folder) = rfd::FileDialog::new()
+                        .set_title("Choose Outbox folder for auto-sending files")
+                        .set_directory(&cfg.outbox_dir)
+                        .pick_folder()
+                    {
+                        let next_dir = folder.to_string_lossy().to_string();
+                        if !next_dir.is_empty() {
+                            cfg.outbox_dir = next_dir.clone();
+                            self.state.update_config(|c| c.outbox_dir = next_dir.clone());
+                            self.state
+                                .push_activity(format!("Outbox folder set to {next_dir}"));
+                        }
+                    }
+                }
                 if secondary_btn(ui, pal, "Open").clicked() {
                     let _ = open::that(&cfg.outbox_dir);
                 }
@@ -459,12 +489,31 @@ impl LiteLinkApp {
                 .changed()
             {
                 let v = cfg.start_with_windows;
-                if set_start_with_windows(v) {
-                    self.state.update_config(|c| c.start_with_windows = v);
-                } else {
+                self.state.update_config(|c| c.start_with_windows = v);
+                let st = self.state.clone();
+                let ctx_bg = ctx.clone();
+                let os_name = current_os_name();
+                if let Err(err) = std::thread::Builder::new()
+                    .name("litelink-autostart".to_string())
+                    .spawn(move || {
+                        if set_start_with_windows(v) {
+                            st.push_activity(if v {
+                                format!("Enabled start with {os_name}")
+                            } else {
+                                format!("Disabled start with {os_name}")
+                            });
+                        } else {
+                            st.update_config(|c| c.start_with_windows = !v);
+                            st.push_activity(format!(
+                                "Could not update {os_name} startup setting"
+                            ));
+                        }
+                        ctx_bg.request_repaint();
+                    })
+                {
+                    self.state.update_config(|c| c.start_with_windows = !v);
                     self.state.push_activity(format!(
-                        "Could not update {} startup setting",
-                        current_os_name()
+                        "Could not update {os_name} startup setting: {err}"
                     ));
                 }
             }

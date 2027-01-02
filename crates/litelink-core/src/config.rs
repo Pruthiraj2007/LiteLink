@@ -51,6 +51,8 @@ pub struct AppConfig {
     #[serde(default = "generate_token")]
     pub qr_pair_token: String,
     #[serde(default)]
+    pub qr_pair_token_created_unix: u64,
+    #[serde(default)]
     pub onboarding_completed: bool,
     pub download_dir: String,
     pub outbox_dir: String,
@@ -60,6 +62,10 @@ pub struct AppConfig {
 
 impl AppConfig {
     pub fn generate(device_name: String, download_dir: String, outbox_dir: String) -> Self {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         Self {
             device_id: generate_device_id(),
             device_name,
@@ -71,6 +77,7 @@ impl AppConfig {
             start_with_windows: false,
             theme_mode: default_theme_mode(),
             qr_pair_token: generate_token(),
+            qr_pair_token_created_unix: now,
             onboarding_completed: false,
             download_dir,
             outbox_dir,

@@ -51,9 +51,6 @@ impl LiteLinkApp {
             .home_refresh_until
             .map(|t| Instant::now() < t)
             .unwrap_or(false);
-        if spinning {
-            ctx.request_repaint();
-        }
 
         // Spacious Soft-Depth / Airy Bento Header (strict 2-column horizontal bar)
         ui.horizontal(|ui| {
@@ -78,7 +75,9 @@ impl LiteLinkApp {
                 }
                 ui.add_space(4.0);
                 match &self.firewall_status {
-                    FirewallStatus::WindowsOk { .. } | FirewallStatus::NoneOrInactive => {
+                    FirewallStatus::WindowsOk { is_public: false, .. }
+                    | FirewallStatus::LinuxOk { .. }
+                    | FirewallStatus::NoneOrInactive => {
                         status_pill(
                             ui,
                             "● Firewall OK",
@@ -86,8 +85,21 @@ impl LiteLinkApp {
                             pal.on_success_container,
                         );
                     }
+                    FirewallStatus::WindowsOk { is_public: true, .. } => {
+                        status_pill(
+                            ui,
+                            "● Public Wi-Fi",
+                            pal.warning_bg,
+                            pal.warning_fg,
+                        );
+                    }
                     FirewallStatus::Checking => {
                         status_pill(ui, "Checking…", pal.bg_card_high, pal.text_muted);
+                    }
+                    FirewallStatus::WindowsNeedsFix {
+                        overly_broad: true, ..
+                    } => {
+                        status_pill(ui, "● Firewall Broad", pal.warning_bg, pal.warning_fg);
                     }
                     FirewallStatus::WindowsNeedsFix { .. }
                     | FirewallStatus::UfwActive
@@ -100,14 +112,20 @@ impl LiteLinkApp {
 
         ui.add_space(SPACE_MD + 4.0);
 
-        // Non-blocking firewall banner when rules are missing or on Public Wi-Fi
-        let show_fw_banner = matches!(self.firewall_status, FirewallStatus::WindowsNeedsFix { .. })
-            || (cfg!(target_os = "linux")
-                && paired_count == 0
-                && matches!(
-                    self.firewall_status,
-                    FirewallStatus::UfwActive | FirewallStatus::FirewalldActive
-                ));
+        // Non-blocking firewall banner when rules are missing/overly broad or on Public Wi-Fi
+        let show_fw_banner = matches!(
+            self.firewall_status,
+            FirewallStatus::WindowsNeedsFix { .. }
+                | FirewallStatus::WindowsOk {
+                    is_public: true,
+                    ..
+                }
+        ) || (cfg!(target_os = "linux")
+            && paired_count == 0
+            && matches!(
+                self.firewall_status,
+                FirewallStatus::UfwActive | FirewallStatus::FirewalldActive
+            ));
         if show_fw_banner
             && self.draw_firewall_banner(ui, pal, cfg.port, litelink_core::DISCOVERY_PORT, false)
         {
@@ -117,12 +135,13 @@ impl LiteLinkApp {
         let primary_dev = clients.first().cloned();
         let avail = ui.available_width();
 
-        // Row 1: Calm Hero Tile + Soft Media Playback Tile (matched heights, zero button wrapping)
+        // Row 1: Calm Hero Tile + Soft Media Playback Tile (matched heights, exact width sum)
         if avail >= 740.0 {
             let gap = 20.0;
-            let media_w = ((avail - gap) * 0.36).clamp(296.0, 380.0);
-            let hero_w = (avail - gap - media_w).max(340.0);
+            let media_w = ((avail - gap) * 0.36).clamp(296.0, 380.0).floor();
+            let hero_w = (avail - gap - media_w).floor().max(320.0);
             ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
                 ui.allocate_ui_with_layout(
                     Vec2::new(hero_w, ROW1_MIN_HEIGHT),
                     Layout::top_down(Align::Min),
@@ -130,7 +149,6 @@ impl LiteLinkApp {
                         self.draw_hero_tile(ui, pal, primary_dev.as_ref(), paired_count);
                     },
                 );
-                ui.add_space(gap);
                 ui.allocate_ui_with_layout(
                     Vec2::new(media_w, ROW1_MIN_HEIGHT),
                     Layout::top_down(Align::Min),
@@ -152,47 +170,72 @@ impl LiteLinkApp {
 
         ui.add_space(SPACE_LG);
 
-        // Row 2: Active Transfer + Synced Clipboard + Notifications (3 equal-width Bento cards)
+        // Row 2: Active Transfer + Synced Clipboard + Notifications (3 equal-width, equal-height Bento cards)
         if avail >= 760.0 {
             let gap = 20.0;
             let col_w = ((avail - gap * 2.0) / 3.0).floor().max(220.0);
+            let row2_sig = (
+                active_transfers.len(),
+                !received.is_empty(),
+                latest_clip.is_some(),
+                notifs.len(),
+            );
+            if row2_sig != self.home_row2_sig {
+                self.home_row2_sig = row2_sig;
+                self.home_row2_height = ROW2_MIN_HEIGHT;
+            }
+            let target_h = self.home_row2_height.max(ROW2_MIN_HEIGHT);
             ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(
-                    Vec2::new(col_w, ROW2_MIN_HEIGHT),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        self.draw_transfer_tile(
-                            ui,
-                            pal,
-                            &active_transfers,
-                            &received,
-                            &cfg.download_dir,
-                        );
-                    },
-                );
-                ui.add_space(gap);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(col_w, ROW2_MIN_HEIGHT),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        self.draw_clipboard_tile(ui, pal, latest_clip.as_ref());
-                    },
-                );
-                ui.add_space(gap);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(col_w, ROW2_MIN_HEIGHT),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        self.draw_notifications_tile(ui, pal, &notifs);
-                    },
-                );
+                ui.spacing_mut().item_spacing.x = gap;
+                let h1 = ui
+                    .allocate_ui_with_layout(
+                        Vec2::new(col_w, target_h),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            self.draw_transfer_tile(
+                                ui,
+                                pal,
+                                &active_transfers,
+                                &received,
+                                &cfg.download_dir,
+                                target_h,
+                            )
+                        },
+                    )
+                    .inner;
+                let h2 = ui
+                    .allocate_ui_with_layout(
+                        Vec2::new(col_w, target_h),
+                        Layout::top_down(Align::Min),
+                        |ui| self.draw_clipboard_tile(ui, pal, latest_clip.as_ref(), target_h),
+                    )
+                    .inner;
+                let h3 = ui
+                    .allocate_ui_with_layout(
+                        Vec2::new(col_w, target_h),
+                        Layout::top_down(Align::Min),
+                        |ui| self.draw_notifications_tile(ui, pal, &notifs, target_h),
+                    )
+                    .inner;
+                let max_h = h1.max(h2).max(h3).max(ROW2_MIN_HEIGHT);
+                if (max_h - self.home_row2_height).abs() > 1.0 {
+                    self.home_row2_height = max_h;
+                    ctx.request_repaint();
+                }
             });
         } else {
-            self.draw_transfer_tile(ui, pal, &active_transfers, &received, &cfg.download_dir);
+            self.draw_transfer_tile(
+                ui,
+                pal,
+                &active_transfers,
+                &received,
+                &cfg.download_dir,
+                ROW2_MIN_HEIGHT,
+            );
             ui.add_space(SPACE_MD);
-            self.draw_clipboard_tile(ui, pal, latest_clip.as_ref());
+            self.draw_clipboard_tile(ui, pal, latest_clip.as_ref(), ROW2_MIN_HEIGHT);
             ui.add_space(SPACE_MD);
-            self.draw_notifications_tile(ui, pal, &notifs);
+            self.draw_notifications_tile(ui, pal, &notifs, ROW2_MIN_HEIGHT);
         }
     }
 
@@ -206,6 +249,7 @@ impl LiteLinkApp {
         soft_card(pal, pal.bg_card, pal.border, 20.0).show(ui, |ui| {
             let inner_w = ui.available_width();
             ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
             ui.set_min_height(ROW1_MIN_HEIGHT - 40.0);
 
             if let Some(d) = dev {
@@ -233,15 +277,20 @@ impl LiteLinkApp {
                         Layout::top_down(Align::Min),
                         |ui| {
                             ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&d.name)
-                                            .size(21.0)
-                                            .strong()
-                                            .color(pal.text_primary),
+                                let max_name_w = (ui.available_width() - 72.0).max(50.0);
+                                ui.scope(|ui| {
+                                    ui.set_max_width(max_name_w);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&d.name)
+                                                .size(21.0)
+                                                .strong()
+                                                .color(pal.text_primary),
+                                        )
+                                        .truncate(),
                                     )
-                                    .truncate(),
-                                );
+                                    .on_hover_text(&d.name);
+                                });
                                 status_pill(
                                     ui,
                                     "Online",
@@ -391,7 +440,9 @@ impl LiteLinkApp {
         audio_feedback: Option<&(String, bool, u64)>,
     ) {
         soft_card(pal, pal.bg_card, pal.border, 20.0).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+            let inner_w = ui.available_width();
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
             ui.set_min_height(ROW1_MIN_HEIGHT - 40.0);
 
             let (title, subtitle, playing) = match dev {
@@ -514,10 +565,14 @@ impl LiteLinkApp {
         active: &[ActiveTransfer],
         received: &[litelink_core::protocol::ReceivedFileInfo],
         download_dir: &str,
-    ) {
-        soft_card(pal, pal.bg_card, pal.border, 20.0).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.set_min_height(ROW2_MIN_HEIGHT - 40.0);
+        target_h: f32,
+    ) -> f32 {
+        soft_card(pal, pal.bg_card, pal.border, 20.0)
+            .show(ui, |ui| {
+                let inner_w = ui.available_width();
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
+                ui.set_min_height((target_h - 40.0).max(ROW2_MIN_HEIGHT - 40.0));
 
             ui.horizontal(|ui| {
                 ui.label(
@@ -580,8 +635,11 @@ impl LiteLinkApp {
                 }
                 ui.add_space(6.0);
                 if pill_small_btn(ui, pal, "Cancel").clicked() {
-                    if let Some(name) = self.state.cancel_transfer(t.id) {
-                        self.state.broadcast(ServerMessage::CancelTransfer { file_name: name });
+                    if let Some((name, transfer_id)) = self.state.cancel_transfer_with_meta(t.id) {
+                        self.state.broadcast(ServerMessage::CancelTransfer {
+                            file_name: name,
+                            transfer_id,
+                        });
                     }
                 }
             } else if let Some(f) = received.first() {
@@ -635,7 +693,10 @@ impl LiteLinkApp {
                 egui::FontId::proportional(12.0),
                 pal.text_muted,
             );
-        });
+        })
+        .response
+        .rect
+        .height()
     }
 
     fn draw_clipboard_tile(
@@ -643,10 +704,14 @@ impl LiteLinkApp {
         ui: &mut egui::Ui,
         pal: Palette,
         latest: Option<&ClipboardEntry>,
-    ) {
-        soft_card(pal, pal.bg_card, pal.border, 20.0).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.set_min_height(ROW2_MIN_HEIGHT - 40.0);
+        target_h: f32,
+    ) -> f32 {
+        soft_card(pal, pal.bg_card, pal.border, 20.0)
+            .show(ui, |ui| {
+                let inner_w = ui.available_width();
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
+                ui.set_min_height((target_h - 40.0).max(ROW2_MIN_HEIGHT - 40.0));
 
             ui.horizontal(|ui| {
                 ui.label(
@@ -701,23 +766,29 @@ impl LiteLinkApp {
 
             let rem = (ui.available_height() - 38.0).max(12.0);
             ui.add_space(rem);
-            let resp = ui.add_sized(
-                Vec2::new(ui.available_width(), 36.0),
-                egui::Button::new(
-                    RichText::new("Push Clipboard")
-                        .size(13.0)
-                        .strong()
-                        .color(pal.text_primary),
+            let resp = ui
+                .add_sized(
+                    Vec2::new(ui.available_width(), 36.0),
+                    egui::Button::new(
+                        RichText::new("Pull Phone Clip")
+                            .size(13.0)
+                            .strong()
+                            .color(pal.text_primary),
+                    )
+                    .fill(pal.bg_card_high)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(99.0)),
                 )
-                .fill(pal.bg_card_high)
-                .stroke(Stroke::new(1.0_f32, pal.border))
-                .rounding(Rounding::same(99.0)),
-            );
+                .on_hover_text("Request latest clipboard text from connected phone");
             if resp.clicked() {
                 self.state.broadcast(ServerMessage::RequestClipboardPush);
-                self.state.push_activity("Requested clipboard sync");
+                self.state
+                    .push_activity("Requested latest clipboard text from connected phone");
             }
-        });
+        })
+        .response
+        .rect
+        .height()
     }
 
     fn draw_notifications_tile(
@@ -725,10 +796,14 @@ impl LiteLinkApp {
         ui: &mut egui::Ui,
         pal: Palette,
         notifs: &[PhoneNotification],
-    ) {
-        soft_card(pal, pal.bg_card, pal.border, 20.0).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.set_min_height(ROW2_MIN_HEIGHT - 40.0);
+        target_h: f32,
+    ) -> f32 {
+        soft_card(pal, pal.bg_card, pal.border, 20.0)
+            .show(ui, |ui| {
+                let inner_w = ui.available_width();
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
+                ui.set_min_height((target_h - 40.0).max(ROW2_MIN_HEIGHT - 40.0));
 
             ui.horizontal(|ui| {
                 ui.label(
@@ -833,6 +908,9 @@ impl LiteLinkApp {
                 });
                 ui.add_space(4.0);
             }
-        });
+        })
+        .response
+        .rect
+        .height()
     }
 }

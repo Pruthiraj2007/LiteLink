@@ -5,7 +5,7 @@ use qrcode::{Color as QrColor, QrCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::bluetooth::scan_bluetooth_now;
-use crate::clipboard::write_system_clipboard;
+use crate::clipboard::write_local_clipboard_only;
 use crate::discovery::scan_wifi_subnet;
 use crate::state::{unix_now, BluetoothDeviceInfo, DiscoveredDevice, PairApprovalState};
 use crate::ui::theme::{
@@ -249,10 +249,28 @@ impl LiteLinkApp {
 
         ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {
-            if secondary_btn(ui, pal, "Copy QR Payload").clicked() {
+            if secondary_btn(ui, pal, "Copy QR Payload")
+                .on_hover_text(
+                    "Contains your pairing secret — copied locally only (not synced to phones)",
+                )
+                .clicked()
+            {
                 let payload = self.state.qr_pairing_payload();
-                let _ = write_system_clipboard(&payload);
-                self.state.push_activity("Copied QR pairing payload to clipboard");
+                let st = self.state.clone();
+                let ctx_bg = ui.ctx().clone();
+                let _ = std::thread::Builder::new()
+                    .name("litelink-copy-qr".to_string())
+                    .spawn(move || {
+                        match write_local_clipboard_only(&payload) {
+                            Ok(()) => st.push_activity(
+                                "Copied QR pairing payload locally (contains pairing secret)",
+                            ),
+                            Err(err) => st.push_activity(format!(
+                                "Failed to copy QR pairing payload: {err}"
+                            )),
+                        }
+                        ctx_bg.request_repaint();
+                    });
             }
             if secondary_btn(ui, pal, "Refresh QR").clicked() {
                 self.trigger_qr_refresh();
@@ -311,49 +329,85 @@ impl LiteLinkApp {
                 let display_name = dev.display_name();
                 squircle_card(pal.bg_card, pal.border, 14.0).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(display_name)
-                                        .size(14.0)
-                                        .strong()
-                                        .color(pal.text_primary),
-                                );
-                                status_pill(
-                                    ui,
-                                    if is_online { "Online" } else { "Offline" },
-                                    if is_online {
-                                        pal.success_container
-                                    } else {
-                                        pal.bg_card_high
-                                    },
-                                    if is_online {
-                                        pal.success
-                                    } else {
-                                        pal.text_muted
-                                    },
-                                );
+                    let narrow = ui.available_width() < 340.0;
+                    let draw_info = |ui: &mut egui::Ui| {
+                        ui.horizontal(|ui| {
+                            let max_w = (ui.available_width() - 72.0).max(50.0);
+                            ui.scope(|ui| {
+                                ui.set_max_width(max_w);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(display_name)
+                                            .size(14.0)
+                                            .strong()
+                                            .color(pal.text_primary),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(display_name);
                             });
-                            let mut sub = if dev.model.is_empty() {
-                                dev.platform.clone()
-                            } else {
-                                format!("{} • {}", dev.model, dev.platform)
-                            };
-                            if dev.custom_name.is_some() {
-                                sub = format!("{sub} • Original: {}", dev.name);
-                            }
-                            ui.label(RichText::new(sub).size(12.0).color(pal.text_muted));
+                            status_pill(
+                                ui,
+                                if is_online { "Online" } else { "Offline" },
+                                if is_online {
+                                    pal.success_container
+                                } else {
+                                    pal.bg_card_high
+                                },
+                                if is_online {
+                                    pal.success
+                                } else {
+                                    pal.text_muted
+                                },
+                            );
                         });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if danger_btn(ui, pal, "Unpair").clicked() {
-                                to_unpair = Some(dev.device_id.clone());
-                            }
-                            if !is_editing && secondary_btn(ui, pal, "Rename").clicked() {
-                                start_rename = Some((dev.device_id.clone(), display_name.to_string()));
-                            }
+                        let mut sub = if dev.model.is_empty() {
+                            dev.platform.clone()
+                        } else {
+                            format!("{} • {}", dev.model, dev.platform)
+                        };
+                        if dev.custom_name.is_some() {
+                            sub = format!("{sub} • Original: {}", dev.name);
+                        }
+                        ui.add(
+                            egui::Label::new(RichText::new(&sub).size(12.0).color(pal.text_muted))
+                                .truncate(),
+                        )
+                        .on_hover_text(&sub);
+                    };
+                    if narrow {
+                        ui.vertical(|ui| {
+                            draw_info(ui);
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if !is_editing && secondary_btn(ui, pal, "Rename").clicked() {
+                                    start_rename =
+                                        Some((dev.device_id.clone(), display_name.to_string()));
+                                }
+                                if danger_btn(ui, pal, "Unpair").clicked() {
+                                    to_unpair = Some(dev.device_id.clone());
+                                }
+                            });
                         });
-                    });
+                    } else {
+                        ui.horizontal(|ui| {
+                            let info_w = (ui.available_width() - 165.0).max(100.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(info_w, 0.0),
+                                Layout::top_down(Align::Min),
+                                draw_info,
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if danger_btn(ui, pal, "Unpair").clicked() {
+                                    to_unpair = Some(dev.device_id.clone());
+                                }
+                                if !is_editing && secondary_btn(ui, pal, "Rename").clicked() {
+                                    start_rename =
+                                        Some((dev.device_id.clone(), display_name.to_string()));
+                                }
+                            });
+                        });
+                    }
                     if is_editing {
                         ui.add_space(SPACE_SM);
                         ui.horizontal_wrapped(|ui| {
@@ -425,15 +479,36 @@ impl LiteLinkApp {
                 squircle_card(pal.bg_card, pal.border, 12.0).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(&dev.name).strong().color(pal.text_primary));
-                            ui.label(
-                                RichText::new(format!("{} • {}:{}", dev.platform, dev.ip, dev.port))
-                                    .size(12.0)
-                                    .monospace()
-                                    .color(pal.text_muted),
-                            );
-                        });
+                        let info_w = if is_online || is_paired {
+                            (ui.available_width() - 80.0).max(80.0)
+                        } else {
+                            ui.available_width()
+                        };
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(info_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&dev.name).strong().color(pal.text_primary),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&dev.name);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!(
+                                            "{} • {}:{}",
+                                            dev.platform, dev.ip, dev.port
+                                        ))
+                                        .size(12.0)
+                                        .monospace()
+                                        .color(pal.text_muted),
+                                    )
+                                    .truncate(),
+                                );
+                            },
+                        );
                         if is_online || is_paired {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 status_pill(
@@ -503,25 +578,45 @@ impl LiteLinkApp {
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(&bt.name)
-                                    .size(14.0)
-                                    .strong()
-                                    .color(pal.text_primary),
+                    let info_w = (ui.available_width() - 96.0).max(80.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(info_w, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                let name_w = if bt.is_phone {
+                                    (ui.available_width() - 64.0).max(50.0)
+                                } else {
+                                    ui.available_width()
+                                };
+                                ui.scope(|ui| {
+                                    ui.set_max_width(name_w);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&bt.name)
+                                                .size(14.0)
+                                                .strong()
+                                                .color(pal.text_primary),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&bt.name);
+                                });
+                                if bt.is_phone {
+                                    status_pill(ui, "Phone", pal.nav_active_bg, pal.primary);
+                                }
+                            });
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&bt.address)
+                                        .size(11.5)
+                                        .monospace()
+                                        .color(pal.text_muted),
+                                )
+                                .truncate(),
                             );
-                            if bt.is_phone {
-                                status_pill(ui, "Phone", pal.nav_active_bg, pal.primary);
-                            }
-                        });
-                        ui.label(
-                            RichText::new(&bt.address)
-                                .size(11.5)
-                                .monospace()
-                                .color(pal.text_muted),
-                        );
-                    });
+                        },
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (lbl, bg, fg) = if bt.connected {
                             ("Connected", pal.success_container, pal.success)

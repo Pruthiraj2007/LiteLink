@@ -2,7 +2,10 @@
 
 #[cfg(target_os = "windows")]
 pub fn set_start_with_windows(enable: bool) -> bool {
+    use std::os::windows::process::CommandExt;
     use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     const APP_NAME: &str = "LiteLink";
 
@@ -23,12 +26,14 @@ pub fn set_start_with_windows(enable: bool) -> bool {
                 &cmd_val,
                 "/f",
             ])
+            .creation_flags(CREATE_NO_WINDOW)
             .status()
             .map(|s| s.success())
             .unwrap_or(false)
     } else {
         Command::new("reg")
             .args(["delete", RUN_KEY, "/v", APP_NAME, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
             .status()
             .map(|s| s.success())
             .unwrap_or(false)

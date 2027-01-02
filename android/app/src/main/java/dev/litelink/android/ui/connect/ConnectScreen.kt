@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -90,6 +91,7 @@ fun ConnectScreen(
     isPairing: Boolean,
     manualIp: String,
     manualPort: String,
+    manualIpError: String? = null,
     laptopPin: String,
     successColor: Color,
     successBg: Color,
@@ -392,7 +394,13 @@ fun ConnectScreen(
                 (paired.deviceId.isNotBlank() && paired.deviceId == pc.deviceId) ||
                     (paired.ip == pc.ip && paired.port == pc.port)
                 )
-            AiryCard(cornerRadius = 18.dp) {
+            AiryCard(
+                cornerRadius = 18.dp,
+                modifier = Modifier.clickable {
+                    onManualIpChange(pc.ip)
+                    onManualPortChange(pc.port.toString())
+                }
+            ) {
                 Row(
                     Modifier.padding(14.dp).fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -450,7 +458,7 @@ fun ConnectScreen(
     // 6-Digit PIN Card
     AiryCard(cornerRadius = 18.dp) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Enter Laptop's 6-Digit PIN", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = cs.onSurface)
+            Text("Enter PC's 6-Digit PIN", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = cs.onSurface)
             Text(
                 "Type the 6-digit Pair PIN shown in LiteLink on your PC, plus your PC IP below (auto-filled if discovered).",
                 fontSize = 12.sp,
@@ -469,30 +477,45 @@ fun ConnectScreen(
                     value = manualIp,
                     onValueChange = onManualIpChange,
                     placeholder = { Text(discovered.firstOrNull()?.ip ?: "192.168.1.10") },
+                    isError = manualIpError != null,
                     singleLine = true,
                     modifier = Modifier.weight(1.7f)
                 )
                 OutlinedTextField(
                     value = manualPort,
                     onValueChange = { value -> onManualPortChange(value.filter { it.isDigit() }.take(5)) },
-                    placeholder = { Text("47890") },
+                    placeholder = { Text(discovered.firstOrNull()?.port?.toString() ?: "47890") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f)
                 )
             }
+            if (manualIpError != null) {
+                Text(
+                    manualIpError,
+                    fontSize = 12.sp,
+                    color = cs.error
+                )
+            }
             Button(
                 onClick = {
-                    onPairWithPin(
-                        manualIp.ifBlank { discovered.firstOrNull()?.ip.orEmpty() },
-                        manualPort.toIntOrNull() ?: discovered.firstOrNull()?.port ?: 47890
-                    )
+                    val targetIp = manualIp.ifBlank { discovered.firstOrNull()?.ip.orEmpty() }
+                    val matchedPort = discovered.firstOrNull { it.ip == targetIp.trim() }?.port
+                    val targetPort = manualPort.toIntOrNull()?.takeIf { it in 1..65535 }
+                        ?: matchedPort
+                        ?: discovered.firstOrNull()?.port
+                        ?: 47890
+                    onPairWithPin(targetIp, targetPort)
                 },
                 enabled = !isPairing && laptopPin.length == 6,
+                colors = ButtonDefaults.buttonColors(
+                    disabledContainerColor = cs.surfaceContainerHigh,
+                    disabledContentColor = cs.onSurfaceVariant.copy(alpha = 0.85f)
+                ),
                 shape = RoundedCornerShape(99.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(if (isPairing) "Verifying…" else "Pair with Laptop PIN")
+                Text(if (isPairing) "Verifying…" else "Pair with PC PIN")
             }
             TextButton(
                 onClick = onManualConnect,
@@ -501,47 +524,78 @@ fun ConnectScreen(
             ) {
                 Text("Or request code from PC instead")
             }
+            val displayPort = manualPort.toIntOrNull()?.takeIf { it in 1..65535 }
+                ?: discovered.firstOrNull()?.port
+                ?: 47890
             Text(
-                "Same Wi-Fi • Allow port 47890/tcp in your PC firewall if pairing times out.",
+                "Same Wi-Fi • Allow port $displayPort/tcp in your PC firewall if pairing times out.",
                 fontSize = 11.5.sp,
                 color = cs.onSurfaceVariant
             )
         }
     }
 
+    val sortedBtDevices = remember(btDevices) {
+        btDevices.sortedWith(
+            compareByDescending<PairedBluetoothItem> { it.isComputer }
+                .thenBy { it.name.lowercase() }
+        )
+    }
+
     Text("Paired Bluetooth Devices", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onBackground)
     Text(
-        "Shown for reference only — LiteLink syncs over local Wi-Fi.",
+        "PCs are listed first — shown for reference only; LiteLink syncs over local Wi-Fi.",
         color = cs.onSurfaceVariant,
         fontSize = 11.5.sp
     )
-    if (btDevices.isEmpty()) {
+    if (sortedBtDevices.isEmpty()) {
         Text(
             "Grant Bluetooth permission or pair your PC in Android Bluetooth settings.",
             color = cs.onSurfaceVariant,
             fontSize = 12.5.sp
         )
     } else {
-        btDevices.forEach { dev ->
+        sortedBtDevices.forEach { dev ->
             AiryCard(
                 cornerRadius = 16.dp,
                 modifier = Modifier.clickable { onBluetoothDeviceTap(dev) }
             ) {
-                Row(Modifier.padding(14.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        if (dev.isComputer) Icons.Rounded.Laptop else Icons.Rounded.Bluetooth,
-                        contentDescription = null,
-                        tint = if (dev.isComputer) cs.primary else cs.onSurfaceVariant
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text(dev.name, color = cs.onSurface, fontWeight = FontWeight.Medium)
-                        Text(
-                            dev.address,
-                            color = cs.onSurfaceVariant,
-                            fontSize = 11.5.sp,
-                            fontFamily = FontFamily.Monospace
+                Row(
+                    Modifier.padding(14.dp).fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            if (dev.isComputer) Icons.Rounded.Laptop else Icons.Rounded.Bluetooth,
+                            contentDescription = null,
+                            tint = if (dev.isComputer) cs.primary else cs.onSurfaceVariant
                         )
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text(dev.name, color = cs.onSurface, fontWeight = FontWeight.Medium)
+                            Text(
+                                dev.address,
+                                color = cs.onSurfaceVariant,
+                                fontSize = 11.5.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                    if (dev.isComputer) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(cs.primaryContainer)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                "PC",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onPrimaryContainer
+                            )
+                        }
                     }
                 }
             }

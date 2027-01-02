@@ -42,6 +42,8 @@ pub struct LiteLinkApp {
     pub(super) theme_id: String,
     pub(super) applied_theme_id: String,
     pub(super) home_refresh_until: Option<Instant>,
+    pub(super) home_row2_sig: (usize, bool, bool, usize),
+    pub(super) home_row2_height: f32,
     pub(super) clipboard_filter: String,
     pub(super) clipboard_clear_confirm_until: Option<Instant>,
     pub(super) device_name_draft: String,
@@ -98,6 +100,8 @@ impl LiteLinkApp {
             theme_id: theme_id.clone(),
             applied_theme_id: theme_id,
             home_refresh_until: None,
+            home_row2_sig: (0, false, false, 0),
+            home_row2_height: 224.0,
             clipboard_filter: String::new(),
             clipboard_clear_confirm_until: None,
             device_name_draft: cfg.device_name,
@@ -147,7 +151,12 @@ impl LiteLinkApp {
         });
         let port = self.state.config().port;
         self.spawn_firewall_check(port, litelink_core::DISCOVERY_PORT, ctx.clone());
-        self.state.broadcast(crate::power::read_pc_telemetry());
+        let st_tel = self.state.clone();
+        self.rt_handle.spawn(async move {
+            if let Ok(tel) = tokio::task::spawn_blocking(crate::power::read_pc_telemetry).await {
+                st_tel.broadcast(tel);
+            }
+        });
         let st_wifi = self.state.clone();
         self.rt_handle.spawn(async move {
             scan_wifi_subnet(st_wifi).await;
@@ -244,24 +253,16 @@ impl LiteLinkApp {
                 );
                 true
             }
-            FirewallStatus::WindowsOk {
-                profile,
-                network_name,
-            } => {
+            FirewallStatus::LinuxOk { name } => {
                 if !show_when_ok {
                     return false;
                 }
                 ui.horizontal_wrapped(|ui| {
-                    let net_label = if network_name.is_empty() {
-                        profile.clone()
-                    } else {
-                        format!("{network_name} • {profile}")
-                    };
                     status_pill(
                         ui,
-                        &format!("Firewall OK ({net_label})"),
+                        &format!("Firewall OK ({name})"),
                         pal.success_container,
-                        pal.success,
+                        pal.on_success_container,
                     );
                     let busy = self.firewall_busy;
                     if !busy && secondary_btn(ui, pal, "Re-check").clicked() {
@@ -270,12 +271,91 @@ impl LiteLinkApp {
                 });
                 true
             }
+            FirewallStatus::WindowsOk {
+                profile,
+                network_name,
+                is_public,
+                ..
+            } => {
+                if !is_public {
+                    if !show_when_ok {
+                        return false;
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        let net_label = if network_name.is_empty() {
+                            profile.clone()
+                        } else {
+                            format!("{network_name} • {profile}")
+                        };
+                        status_pill(
+                            ui,
+                            &format!("Firewall OK ({net_label})"),
+                            pal.success_container,
+                            pal.on_success_container,
+                        );
+                        let busy = self.firewall_busy;
+                        if !busy && secondary_btn(ui, pal, "Re-check").clicked() {
+                            self.spawn_firewall_check(tcp_port, udp_port, ui.ctx().clone());
+                        }
+                    });
+                    return true;
+                }
+                Frame::none()
+                    .fill(pal.warning_bg)
+                    .rounding(Rounding::same(12.0))
+                    .stroke(Stroke::new(1.0_f32, pal.warning_fg))
+                    .inner_margin(Margin::symmetric(14.0, 10.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        let net_part = if network_name.is_empty() {
+                            "Public Wi-Fi".to_string()
+                        } else {
+                            format!("'{network_name}' (Public profile)")
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "Rules are scoped to LiteLink, but {net_part} is active — LAN sync traffic is plaintext HTTP/WS. Switch trusted home Wi-Fi to Private if possible."
+                            ))
+                            .size(12.5)
+                            .strong()
+                            .color(pal.warning_fg),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if self.firewall_busy {
+                                status_pill(
+                                    ui,
+                                    "Waiting for Admin prompt…",
+                                    pal.bg_card_high,
+                                    pal.text_muted,
+                                );
+                            } else {
+                                if primary_btn(ui, pal, "Switch to Private (Admin)").clicked() {
+                                    self.firewall_switch_private = true;
+                                    self.spawn_firewall_fix(tcp_port, udp_port, ui.ctx().clone());
+                                }
+                                if secondary_btn(ui, pal, "Re-check").clicked() {
+                                    self.spawn_firewall_check(tcp_port, udp_port, ui.ctx().clone());
+                                }
+                            }
+                            if let Some((msg, ok)) = &self.firewall_feedback {
+                                ui.label(
+                                    RichText::new(msg)
+                                        .size(12.0)
+                                        .color(if *ok { pal.success } else { pal.error }),
+                                );
+                            }
+                        });
+                    });
+                true
+            }
             FirewallStatus::WindowsNeedsFix {
                 profile,
                 network_name,
                 is_public,
                 has_tcp_rule,
                 has_udp_rule,
+                overly_broad,
                 ..
             } => {
                 Frame::none()
@@ -296,7 +376,11 @@ impl LiteLinkApp {
                             (true, false) => format!("UDP {udp_port}"),
                             (true, true) => "active profile".to_string(),
                         };
-                        let headline = if is_public {
+                        let headline = if overly_broad {
+                            format!(
+                                "Existing LiteLink firewall rule(s) allow any program (Program: Any) on {net_part} — fix to scope rules to LiteLink only"
+                            )
+                        } else if is_public {
                             format!(
                                 "Windows Firewall may block LiteLink on {net_part} — missing rule for {missing}"
                             )
@@ -380,9 +464,27 @@ impl LiteLinkApp {
                                 if primary_btn(ui, pal, "Allow Ports").clicked() {
                                     self.spawn_firewall_fix(tcp_port, udp_port, ui.ctx().clone());
                                 }
-                                if secondary_btn(ui, pal, "Copy Command").clicked() {
-                                    let _ = crate::clipboard::write_system_clipboard(&cmd);
-                                    self.state.push_activity("Copied firewall allow command");
+                                if secondary_btn(ui, pal, "Copy Command")
+                                    .on_hover_text("Copied locally only (not synced to phones)")
+                                    .clicked()
+                                {
+                                    let cmd_bg = cmd.clone();
+                                    let st = self.state.clone();
+                                    let ctx_bg = ui.ctx().clone();
+                                    let _ = std::thread::Builder::new()
+                                        .name("litelink-copy-fw".to_string())
+                                        .spawn(move || {
+                                            match crate::clipboard::write_local_clipboard_only(&cmd_bg)
+                                            {
+                                                Ok(()) => st.push_activity(
+                                                    "Copied firewall allow command locally",
+                                                ),
+                                                Err(err) => st.push_activity(format!(
+                                                    "Failed to copy command: {err}"
+                                                )),
+                                            }
+                                            ctx_bg.request_repaint();
+                                        });
                                 }
                                 if secondary_btn(ui, pal, "Re-check").clicked() {
                                     self.spawn_firewall_check(tcp_port, udp_port, ui.ctx().clone());
@@ -470,41 +572,74 @@ impl LiteLinkApp {
         for req in pending {
             soft_card(pal, pal.bg_card, pal.accent, 18.0).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
+                let narrow = ui.available_width() < 520.0;
+                let draw_text = |ui: &mut egui::Ui| {
+                    ui.add(
+                        egui::Label::new(
                             RichText::new(format!("Pairing request from {}", req.device_name))
                                 .size(15.0)
                                 .strong()
                                 .color(pal.text_primary),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "Match code on your phone: {}",
-                                req.verification_code
-                            ))
-                            .size(13.5)
-                            .strong()
-                            .color(pal.accent),
-                        );
+                        )
+                        .wrap(),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "Match code on your phone: {}",
+                            req.verification_code
+                        ))
+                        .size(13.5)
+                        .strong()
+                        .color(pal.accent),
+                    );
+                };
+                if narrow {
+                    ui.vertical(|ui| {
+                        draw_text(ui);
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if primary_btn(ui, pal, "Approve & Pair").clicked() {
+                                self.state.approve_pairing(&req.request_id);
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new("Reject").color(pal.error))
+                                        .fill(pal.bg_card_high)
+                                        .stroke(Stroke::new(1.0_f32, pal.border))
+                                        .rounding(Rounding::same(10.0)),
+                                )
+                                .clicked()
+                            {
+                                self.state.reject_pairing(&req.request_id);
+                            }
+                        });
                     });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("Reject").color(pal.error))
-                                    .fill(pal.bg_card_high)
-                                    .stroke(Stroke::new(1.0_f32, pal.border))
-                                    .rounding(Rounding::same(10.0)),
-                            )
-                            .clicked()
-                        {
-                            self.state.reject_pairing(&req.request_id);
-                        }
-                        if primary_btn(ui, pal, "Approve & Pair").clicked() {
-                            self.state.approve_pairing(&req.request_id);
-                        }
+                } else {
+                    ui.horizontal(|ui| {
+                        let info_w = (ui.available_width() - 220.0).max(120.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(info_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            draw_text,
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new("Reject").color(pal.error))
+                                        .fill(pal.bg_card_high)
+                                        .stroke(Stroke::new(1.0_f32, pal.border))
+                                        .rounding(Rounding::same(10.0)),
+                                )
+                                .clicked()
+                            {
+                                self.state.reject_pairing(&req.request_id);
+                            }
+                            if primary_btn(ui, pal, "Approve & Pair").clicked() {
+                                self.state.approve_pairing(&req.request_id);
+                            }
+                        });
                     });
-                });
+                }
             });
             ui.add_space(12.0);
         }
@@ -564,9 +699,18 @@ impl LiteLinkApp {
                 Align2::CENTER_CENTER,
                 count.to_string(),
                 FontId::proportional(10.0),
-                Color32::WHITE,
+                pal.on_accent,
             );
         }
+
+        let a11y_label = match badge {
+            Some(count) => format!("{label} ({count} pending)"),
+            None => label.to_string(),
+        };
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &a11y_label)
+        });
+        let resp = resp.on_hover_text(&a11y_label);
 
         if resp.clicked() {
             self.tab = target;
@@ -668,7 +812,11 @@ impl eframe::App for LiteLinkApp {
         self.handle_tray_and_close(ctx);
         self.poll_firewall_updates();
         ctx.request_repaint_after(Duration::from_millis(if self.window_hidden {
-            500
+            if cfg!(target_os = "windows") {
+                5000
+            } else {
+                500
+            }
         } else {
             250
         }));
@@ -775,16 +923,19 @@ impl eframe::App for LiteLinkApp {
             )
             .show(ctx, |ui| {
                 for t in &transfers {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let dir_label = if t.direction == "sending" {
                             "Sending"
                         } else {
                             "Receiving"
                         };
+                        let avail = ui.available_width();
+                        let bar_w = (avail * 0.25).clamp(72.0, 180.0);
+                        let name_chars = if avail < 520.0 { 20 } else { 34 };
                         ui.label(
                             RichText::new(format!(
                                 "{dir_label}: {}",
-                                truncate_middle(&t.file_name, 34)
+                                truncate_middle(&t.file_name, name_chars)
                             ))
                             .size(12.0)
                             .strong()
@@ -795,7 +946,7 @@ impl eframe::App for LiteLinkApp {
                         match t.total_bytes {
                             Some(total) if total > 0 => {
                                 let p = (t.transferred_bytes as f32 / total as f32).clamp(0.0, 1.0);
-                                pill_progress_bar(ui, pal, p, 180.0, 8.0, pal.primary_container);
+                                pill_progress_bar(ui, pal, p, bar_w, 8.0, pal.primary_container);
                                 ui.label(
                                     RichText::new(format!(
                                         "{:.0}%  •  {} / {}",
@@ -809,7 +960,7 @@ impl eframe::App for LiteLinkApp {
                                 );
                             }
                             _ => {
-                                draw_indeterminate_bar(ui, pal, Vec2::new(180.0, 8.0));
+                                draw_indeterminate_bar(ui, pal, Vec2::new(bar_w, 8.0));
                                 ui.label(
                                     RichText::new(format!(
                                         "{} sent…",
@@ -822,10 +973,13 @@ impl eframe::App for LiteLinkApp {
                             }
                         }
                         if pill_small_btn(ui, pal, "Cancel").clicked() {
-                            if let Some(name) = self.state.cancel_transfer(t.id) {
+                            if let Some((name, transfer_id)) =
+                                self.state.cancel_transfer_with_meta(t.id)
+                            {
                                 self.state.broadcast(
                                     litelink_core::protocol::ServerMessage::CancelTransfer {
                                         file_name: name,
+                                        transfer_id,
                                     },
                                 );
                             }

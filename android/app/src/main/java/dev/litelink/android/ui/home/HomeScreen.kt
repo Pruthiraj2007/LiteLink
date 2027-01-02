@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -50,6 +51,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -325,77 +329,85 @@ fun HomeScreen(
                 }
             }
 
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilledTonalIconButton(
-                    onClick = { onPcMedia("prev") },
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = cs.surfaceContainerHigh,
-                        contentColor = cs.onSurface
-                    ),
-                    modifier = Modifier.size(40.dp)
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val compactMedia = maxWidth < 290.dp
+                val secSize = if (compactMedia) 36.dp else 40.dp
+                val playSize = if (compactMedia) 42.dp else 46.dp
+                val secIconSize = if (compactMedia) 17.dp else 19.dp
+                val playIconSize = if (compactMedia) 21.dp else 24.dp
+                val muteIconSize = if (compactMedia) 16.dp else 18.dp
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(19.dp))
-                }
-                FilledIconButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onPcMedia("play_pause")
-                    },
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = cs.primary,
-                        contentColor = cs.onPrimary
-                    ),
-                    modifier = Modifier.size(46.dp)
-                ) {
-                    Icon(
-                        if (pcMedia.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (pcMedia.playing) "Pause" else "Play",
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                FilledTonalIconButton(
-                    onClick = { onPcMedia("next") },
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = cs.surfaceContainerHigh,
-                        contentColor = cs.onSurface
-                    ),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = "Next", modifier = Modifier.size(19.dp))
-                }
-                FilledTonalIconButton(
-                    onClick = { onPcMedia("vol_down") },
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = cs.surfaceContainerHigh,
-                        contentColor = cs.onSurface
-                    ),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    VolumeStepIcon(isUp = false, tint = cs.onSurface)
-                }
-                FilledTonalIconButton(
-                    onClick = { onPcMedia("mute") },
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = cs.surfaceContainerHigh,
-                        contentColor = cs.onSurface
-                    ),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(Icons.Rounded.VolumeOff, contentDescription = "Mute", modifier = Modifier.size(18.dp))
-                }
-                FilledTonalIconButton(
-                    onClick = { onPcMedia("vol_up") },
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = cs.surfaceContainerHigh,
-                        contentColor = cs.onSurface
-                    ),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    VolumeStepIcon(isUp = true, tint = cs.onSurface)
+                    FilledTonalIconButton(
+                        onClick = { onPcMedia("prev") },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = cs.surfaceContainerHigh,
+                            contentColor = cs.onSurface
+                        ),
+                        modifier = Modifier.size(secSize)
+                    ) {
+                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(secIconSize))
+                    }
+                    FilledIconButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPcMedia("play_pause")
+                        },
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = cs.primary,
+                            contentColor = cs.onPrimary
+                        ),
+                        modifier = Modifier.size(playSize)
+                    ) {
+                        Icon(
+                            if (pcMedia.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (pcMedia.playing) "Pause" else "Play",
+                            modifier = Modifier.size(playIconSize)
+                        )
+                    }
+                    FilledTonalIconButton(
+                        onClick = { onPcMedia("next") },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = cs.surfaceContainerHigh,
+                            contentColor = cs.onSurface
+                        ),
+                        modifier = Modifier.size(secSize)
+                    ) {
+                        Icon(Icons.Rounded.SkipNext, contentDescription = "Next", modifier = Modifier.size(secIconSize))
+                    }
+                    FilledTonalIconButton(
+                        onClick = { onPcMedia("vol_down") },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = cs.surfaceContainerHigh,
+                            contentColor = cs.onSurface
+                        ),
+                        modifier = Modifier.size(secSize)
+                    ) {
+                        VolumeStepIcon(isUp = false, tint = cs.onSurface)
+                    }
+                    FilledTonalIconButton(
+                        onClick = { onPcMedia("mute") },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = cs.surfaceContainerHigh,
+                            contentColor = cs.onSurface
+                        ),
+                        modifier = Modifier.size(secSize)
+                    ) {
+                        Icon(Icons.Rounded.VolumeOff, contentDescription = "Mute", modifier = Modifier.size(muteIconSize))
+                    }
+                    FilledTonalIconButton(
+                        onClick = { onPcMedia("vol_up") },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = cs.surfaceContainerHigh,
+                            contentColor = cs.onSurface
+                        ),
+                        modifier = Modifier.size(secSize)
+                    ) {
+                        VolumeStepIcon(isUp = true, tint = cs.onSurface)
+                    }
                 }
             }
         }
@@ -509,7 +521,13 @@ fun HomeScreen(
                     trackColor = cs.surfaceContainerHighest,
                     gapSize = 0.dp,
                     drawStopIndicator = {},
-                    modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(99.dp))
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(7.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .semantics {
+                            contentDescription = "Phone battery ${phoneBattery.percent} percent, $badgeText"
+                        }
                 )
             }
         }
@@ -617,7 +635,8 @@ private fun VolumeStepIcon(isUp: Boolean, tint: Color) {
             if (isUp) "+" else "−",
             color = tint,
             fontSize = 13.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.clearAndSetSemantics {}
         )
     }
 }

@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use directories::UserDirs;
@@ -18,11 +18,45 @@ use tokio::sync::{broadcast, Notify};
 
 pub const PIN_TTL_SECS: u64 = 300;
 pub const PAIRING_REQUEST_TTL_SECS: u64 = 300;
+pub const MAX_PENDING_PAIRINGS: usize = 10;
+pub const QR_TOKEN_TTL_SECS: u64 = 24 * 60 * 60;
 const PIN_MAX_IP_ATTEMPTS: u32 = 5;
 const PIN_MAX_GLOBAL_ATTEMPTS: u32 = 10;
 const PIN_IP_LOCKOUT_SECS: u64 = 60;
 const PIN_GLOBAL_LOCKOUT_SECS: u64 = 300;
+const QR_MAX_IP_ATTEMPTS: u32 = 5;
+const QR_IP_LOCKOUT_SECS: u64 = 60;
+const PAIR_REQUEST_MAX_IP_PER_WINDOW: u32 = 5;
+const PAIR_REQUEST_WINDOW_SECS: u64 = 60;
+const PAIR_TOAST_GLOBAL_COOLDOWN_SECS: u64 = 3;
+const PAIR_TOAST_DEVICE_COOLDOWN_SECS: u64 = 10;
+const MAX_RATE_LIMIT_ENTRIES: usize = 1024;
 const LAST_SEEN_PERSIST_INTERVAL_SECS: u64 = 300;
+const CLIENT_INFO_PERSIST_INTERVAL_SECS: u64 = 60;
+
+/// Broadcast envelope supporting origin exclusion so clipboard updates never echo back
+/// to the originating connection/device while preserving global message ordering.
+#[derive(Debug, Clone)]
+pub struct BroadcastEvent {
+    pub exclude_conn_id: Option<u64>,
+    pub exclude_device_id: Option<String>,
+    pub message: ServerMessage,
+}
+
+/// Result of creating a pending pairing approval request.
+#[derive(Debug, Clone)]
+pub enum PairRequestResult {
+    Created(PendingPairing),
+    RateLimited { retry_after_secs: u64 },
+}
+
+/// Result of verifying a rotatable QR pairing token.
+#[derive(Debug, Clone)]
+pub enum QrVerifyResult {
+    Ok(PairedDevice),
+    InvalidOrExpired,
+    RateLimited { retry_after_secs: u64 },
+}
 
 /// Result of verifying a 6-digit pairing PIN submission.
 #[derive(Debug, Clone)]
@@ -37,11 +71,15 @@ pub enum PinVerifyResult {
     },
 }
 
-/// RAII guard that removes an active transfer from `AppState` when dropped,
-/// preventing leaked entries on aborted or panicked streams.
+/// RAII guard that removes an active transfer from `AppState` (and deletes any
+/// unfinished partial upload file) when dropped.
+///
+/// Declare `TransferGuard` **before** the file handle / `BufWriter` so Rust's
+/// reverse drop order closes the OS handle before `remove_file` runs (required on Windows).
 pub struct TransferGuard {
     state: AppState,
     transfer_id: u64,
+    partial_path: Option<PathBuf>,
     finished: bool,
 }
 
@@ -50,6 +88,16 @@ impl TransferGuard {
         Self {
             state,
             transfer_id,
+            partial_path: None,
+            finished: false,
+        }
+    }
+
+    pub fn with_partial_path(state: AppState, transfer_id: u64, partial_path: PathBuf) -> Self {
+        Self {
+            state,
+            transfer_id,
+            partial_path: Some(partial_path),
             finished: false,
         }
     }
@@ -64,6 +112,7 @@ impl TransferGuard {
 
     pub fn finish(mut self) {
         self.finished = true;
+        self.partial_path = None;
         self.state.finish_transfer(self.transfer_id);
     }
 }
@@ -71,6 +120,9 @@ impl TransferGuard {
 impl Drop for TransferGuard {
     fn drop(&mut self) {
         if !self.finished {
+            if let Some(path) = self.partial_path.take() {
+                let _ = std::fs::remove_file(&path);
+            }
             self.state.finish_transfer(self.transfer_id);
         }
     }
@@ -81,10 +133,14 @@ impl Drop for TransferGuard {
 pub struct ActiveTransfer {
     pub id: u64,
     pub file_name: String,
+    pub original_name: String,
+    pub saved_name: String,
+    pub client_transfer_id: Option<String>,
     pub direction: &'static str, // "receiving" | "sending"
     pub transferred_bytes: u64,
     pub total_bytes: Option<u64>,
     pub cancelled: Arc<AtomicBool>,
+    pub cancel_notify: Arc<Notify>,
 }
 
 /// Active WebSocket connection state for a paired device.
@@ -94,6 +150,7 @@ pub struct ConnectedDevice {
     pub conn_id: u64,
     pub device_id: String,
     pub name: String,
+    pub reported_name: String,
     pub model: String,
     pub platform: String,
     pub addr: String,
@@ -101,6 +158,7 @@ pub struct ConnectedDevice {
     pub connected_unix: u64,
     pub telemetry: DeviceTelemetry,
     pub media: MediaState,
+    pub evict_notify: Arc<Notify>,
 }
 
 /// A nearby LiteLink device discovered automatically via UDP on the same Wi-Fi.
@@ -177,6 +235,11 @@ pub struct RuntimeData {
     pub pin_failed_attempts: u32,
     pub pin_locked_until_unix: u64,
     pub pin_ip_attempts: HashMap<String, (u32, u64)>,
+    pub qr_ip_attempts: HashMap<String, (u32, u64)>,
+    pub pair_request_ip_attempts: HashMap<String, (u32, u64)>,
+    pub last_pair_toast_at: Option<Instant>,
+    pub last_pair_toast_by_device: HashMap<String, Instant>,
+    pub local_ipc_secret: String,
     pub last_pc_media: crate::media::PcMediaInfo,
     pub last_audio_feedback: Option<(String, bool, u64)>,
     pub last_status_message: String,
@@ -204,7 +267,7 @@ impl RuntimeData {
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<Mutex<RuntimeData>>,
-    tx: broadcast::Sender<ServerMessage>,
+    tx: broadcast::Sender<BroadcastEvent>,
     is_headless: Arc<AtomicBool>,
     handoff_notify: Arc<Notify>,
 }
@@ -254,6 +317,11 @@ impl AppState {
             pin_failed_attempts: 0,
             pin_locked_until_unix: 0,
             pin_ip_attempts: HashMap::new(),
+            qr_ip_attempts: HashMap::new(),
+            pair_request_ip_attempts: HashMap::new(),
+            last_pair_toast_at: None,
+            last_pair_toast_by_device: HashMap::new(),
+            local_ipc_secret: String::new(),
             last_pc_media: crate::media::PcMediaInfo::default(),
             last_audio_feedback: None,
             last_status_message: "Discovering paired devices on Wi-Fi…".to_string(),
@@ -284,12 +352,39 @@ impl AppState {
         self.handoff_notify.notified().await;
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<ServerMessage> {
+    pub fn subscribe_events(&self) -> broadcast::Receiver<BroadcastEvent> {
         self.tx.subscribe()
     }
 
     pub fn broadcast(&self, msg: ServerMessage) {
-        let _ = self.tx.send(msg);
+        let _ = self.tx.send(BroadcastEvent {
+            exclude_conn_id: None,
+            exclude_device_id: None,
+            message: msg,
+        });
+    }
+
+    pub fn broadcast_except_origin(
+        &self,
+        exclude_conn_id: Option<u64>,
+        exclude_device_id: Option<String>,
+        msg: ServerMessage,
+    ) {
+        let _ = self.tx.send(BroadcastEvent {
+            exclude_conn_id,
+            exclude_device_id,
+            message: msg,
+        });
+    }
+
+    pub fn init_local_ipc_secret(&self) -> Result<String> {
+        let secret = crate::security::init_local_ipc_secret()?;
+        self.with_lock(|d| d.local_ipc_secret = secret.clone());
+        Ok(secret)
+    }
+
+    pub fn local_ipc_secret(&self) -> String {
+        self.with_lock(|d| d.local_ipc_secret.clone())
     }
 
     pub fn with_lock<R>(&self, f: impl FnOnce(&mut RuntimeData) -> R) -> R {
@@ -341,6 +436,7 @@ impl AppState {
     }
 
     /// Create a pending one-time pairing approval with a matching 6-digit code.
+    #[allow(dead_code)]
     pub fn create_pairing_request(
         &self,
         device_id: String,
@@ -348,29 +444,138 @@ impl AppState {
         model: String,
         platform: String,
     ) -> PendingPairing {
+        match self.create_pairing_request_checked(
+            "local",
+            device_id,
+            device_name,
+            model,
+            platform,
+        ) {
+            PairRequestResult::Created(p) => p,
+            PairRequestResult::RateLimited { .. } => PendingPairing {
+                request_id: String::new(),
+                device_id: String::new(),
+                device_name: String::new(),
+                model: String::new(),
+                platform: String::new(),
+                verification_code: String::new(),
+                requested_unix: unix_now(),
+                status: PairApprovalState::Rejected,
+            },
+        }
+    }
+
+    /// Create a pending one-time pairing approval with per-IP rate limiting,
+    /// eager expiration pruning, and a hard global pending-request cap.
+    pub fn create_pairing_request_checked(
+        &self,
+        client_ip: &str,
+        device_id: String,
+        device_name: String,
+        model: String,
+        platform: String,
+    ) -> PairRequestResult {
+        let clean_id: String = device_id.chars().take(64).collect();
+        let clean_name: String = device_name.chars().take(48).collect();
+        let clean_model: String = model.chars().take(48).collect();
+        let clean_platform: String = platform.chars().take(24).collect();
         let request_id = generate_token()[..16].to_string();
         let verification_code = generate_pin();
-        let pending = PendingPairing {
-            request_id: request_id.clone(),
-            device_id: device_id.chars().take(64).collect(),
-            device_name: device_name.chars().take(48).collect(),
-            model: model.chars().take(48).collect(),
-            platform: platform.chars().take(24).collect(),
-            verification_code,
-            requested_unix: unix_now(),
-            status: PairApprovalState::Pending,
-        };
-        self.with_lock(|d| {
-            // Drop stale requests from the same device or older than 5 minutes.
+
+        let mut activity_msg = None;
+        let result = self.with_lock(|d| {
             let now = unix_now();
-            d.pending_pairings.retain(|_, p| {
-                now.saturating_sub(p.requested_unix) < PAIRING_REQUEST_TTL_SECS
-                    && p.device_id != pending.device_id
-            });
+            d.pending_pairings
+                .retain(|_, p| now.saturating_sub(p.requested_unix) < PAIRING_REQUEST_TTL_SECS);
+            d.pair_request_ip_attempts.retain(|_, (_, until)| now < *until);
+            if d.pair_request_ip_attempts.len() >= MAX_RATE_LIMIT_ENTRIES
+                && !d.pair_request_ip_attempts.contains_key(client_ip)
+            {
+                return PairRequestResult::RateLimited {
+                    retry_after_secs: PAIR_REQUEST_WINDOW_SECS,
+                };
+            }
+
+            if let Some((count, until)) = d.pair_request_ip_attempts.get(client_ip) {
+                if *count >= PAIR_REQUEST_MAX_IP_PER_WINDOW && now < *until {
+                    return PairRequestResult::RateLimited {
+                        retry_after_secs: until.saturating_sub(now).max(1),
+                    };
+                }
+            }
+
+            // Replace any existing request from the same device without double-counting toward the cap.
+            d.pending_pairings.retain(|_, p| p.device_id != clean_id);
+            if d.pending_pairings.len() >= MAX_PENDING_PAIRINGS {
+                return PairRequestResult::RateLimited {
+                    retry_after_secs: PAIR_REQUEST_WINDOW_SECS,
+                };
+            }
+
+            let entry = d
+                .pair_request_ip_attempts
+                .entry(client_ip.to_string())
+                .or_insert((0, now + PAIR_REQUEST_WINDOW_SECS));
+            if now >= entry.1 {
+                entry.0 = 0;
+                entry.1 = now + PAIR_REQUEST_WINDOW_SECS;
+            }
+            entry.0 = entry.0.saturating_add(1);
+
+            let pending = PendingPairing {
+                request_id: request_id.clone(),
+                device_id: clean_id,
+                device_name: clean_name,
+                model: clean_model,
+                platform: clean_platform,
+                verification_code,
+                requested_unix: now,
+                status: PairApprovalState::Pending,
+            };
+            let display = d
+                .config
+                .paired_devices
+                .iter()
+                .find(|x| x.device_id == pending.device_id)
+                .map(|x| x.display_name().to_string())
+                .unwrap_or_else(|| pending.device_name.clone());
             d.pending_pairings.insert(request_id, pending.clone());
+            activity_msg = Some(format!("Pairing request from {display}"));
+            PairRequestResult::Created(pending)
         });
-        self.push_activity(format!("Pairing request from {}", pending.device_name));
-        pending
+
+        if let Some(msg) = activity_msg {
+            self.push_activity(msg);
+        }
+        result
+    }
+
+    /// Returns `true` if a desktop pairing-request toast may be shown without exceeding
+    /// the global or per-device toast cooldown.
+    pub fn should_emit_pair_toast(&self, device_id: &str) -> bool {
+        self.with_lock(|d| {
+            let now = Instant::now();
+            d.last_pair_toast_by_device.retain(|_, ts| {
+                now.saturating_duration_since(*ts).as_secs() < PAIR_TOAST_DEVICE_COOLDOWN_SECS
+            });
+            if d.last_pair_toast_at.is_some_and(|ts| {
+                now.saturating_duration_since(ts).as_secs() < PAIR_TOAST_GLOBAL_COOLDOWN_SECS
+            }) {
+                return false;
+            }
+            if d.last_pair_toast_by_device.get(device_id).is_some_and(|ts| {
+                now.saturating_duration_since(*ts).as_secs() < PAIR_TOAST_DEVICE_COOLDOWN_SECS
+            }) {
+                return false;
+            }
+            if d.last_pair_toast_by_device.len() >= 64 {
+                d.last_pair_toast_by_device.clear();
+            }
+            d.last_pair_toast_at = Some(now);
+            d.last_pair_toast_by_device
+                .insert(device_id.to_string(), now);
+            true
+        })
     }
 
     /// Returns the active cryptographically random 6-digit pairing PIN, rotating it when expired.
@@ -457,7 +662,7 @@ impl AppState {
                 upsert_paired_device(&mut d.config, device_id, device_name, model, platform, now);
             replaced_old = was_existing;
             d.save_config_or_log();
-            activity_msg = Some(format!("Paired with {} via PIN", paired.name));
+            activity_msg = Some(format!("Paired with {} via PIN", paired.display_name()));
             PinVerifyResult::Ok(paired)
         });
 
@@ -473,27 +678,107 @@ impl AppState {
     pub fn rotate_qr_token(&self) {
         self.with_lock(|d| {
             let now = unix_now();
-            d.config.qr_pair_token = generate_token()[..24].to_string();
+            d.config.qr_pair_token = qr_token_prefix(&generate_token());
+            d.config.qr_pair_token_created_unix = now;
             d.rotate_pin_locked(now);
             d.pin_locked_until_unix = 0;
             d.pin_ip_attempts.clear();
+            d.qr_ip_attempts.clear();
             d.save_config_or_log();
         });
         self.push_activity("Refreshed QR pairing code and PIN");
     }
 
     pub fn qr_pairing_payload(&self) -> String {
-        let lan_ip = self.lan_ip();
-        let cfg = self.config();
-        let short_tok = if cfg.qr_pair_token.len() > 24 {
-            &cfg.qr_pair_token[..24]
-        } else {
-            &cfg.qr_pair_token
-        };
-        format!("litelink://pair?ip={lan_ip}&port={}&token={short_tok}", cfg.port)
+        let (lan_ip, port, short_tok) = self.with_lock(|d| {
+            let now = unix_now();
+            if d.config.qr_pair_token_created_unix == 0 {
+                d.config.qr_pair_token_created_unix = now;
+                d.save_config_or_log();
+            } else if now.saturating_sub(d.config.qr_pair_token_created_unix) >= QR_TOKEN_TTL_SECS {
+                d.config.qr_pair_token = qr_token_prefix(&generate_token());
+                d.config.qr_pair_token_created_unix = now;
+                d.qr_ip_attempts.clear();
+                d.save_config_or_log();
+            }
+            (
+                d.lan_ip.clone(),
+                d.config.port,
+                qr_token_prefix(&d.config.qr_pair_token),
+            )
+        });
+        format!("litelink://pair?ip={lan_ip}&port={port}&token={short_tok}")
+    }
+
+    /// Pair a device immediately using a valid rotatable QR code token with per-IP rate limiting
+    /// and 24-hour token TTL enforcement.
+    pub fn pair_with_qr_token_checked(
+        &self,
+        client_ip: &str,
+        candidate_qr_token: &str,
+        device_id: String,
+        device_name: String,
+        model: String,
+        platform: String,
+    ) -> QrVerifyResult {
+        let candidate = candidate_qr_token.trim();
+        let mut replaced_old = false;
+        let result = self.with_lock(|d| {
+            let now = unix_now();
+            d.qr_ip_attempts.retain(|_, (_, until)| now < *until);
+            if d.qr_ip_attempts.len() >= MAX_RATE_LIMIT_ENTRIES
+                && !d.qr_ip_attempts.contains_key(client_ip)
+            {
+                return QrVerifyResult::RateLimited {
+                    retry_after_secs: QR_IP_LOCKOUT_SECS,
+                };
+            }
+            if let Some((fails, until)) = d.qr_ip_attempts.get(client_ip) {
+                if *fails >= QR_MAX_IP_ATTEMPTS && now < *until {
+                    return QrVerifyResult::RateLimited {
+                        retry_after_secs: until.saturating_sub(now).max(1),
+                    };
+                }
+            }
+
+            let expired = d.config.qr_pair_token_created_unix > 0
+                && now.saturating_sub(d.config.qr_pair_token_created_unix) >= QR_TOKEN_TTL_SECS;
+            let expected_prefix = qr_token_prefix(&d.config.qr_pair_token);
+            let matches = !expired
+                && !candidate.is_empty()
+                && (constant_time_eq(candidate, &expected_prefix)
+                    || constant_time_eq(candidate, &d.config.qr_pair_token));
+            if !matches {
+                let entry = d
+                    .qr_ip_attempts
+                    .entry(client_ip.to_string())
+                    .or_insert((0, now + QR_IP_LOCKOUT_SECS));
+                if now >= entry.1 {
+                    entry.0 = 0;
+                    entry.1 = now + QR_IP_LOCKOUT_SECS;
+                }
+                entry.0 = entry.0.saturating_add(1);
+                return QrVerifyResult::InvalidOrExpired;
+            }
+
+            d.qr_ip_attempts.remove(client_ip);
+            let (paired, was_existing) =
+                upsert_paired_device(&mut d.config, device_id, device_name, model, platform, now);
+            replaced_old = was_existing;
+            d.save_config_or_log();
+            QrVerifyResult::Ok(paired)
+        });
+        if replaced_old {
+            self.broadcast(ServerMessage::Unpaired);
+        }
+        if let QrVerifyResult::Ok(ref dev) = result {
+            self.push_activity(format!("Paired with {} via QR code", dev.display_name()));
+        }
+        result
     }
 
     /// Pair a device immediately using a valid rotatable QR code token.
+    #[allow(dead_code)]
     pub fn pair_with_qr_token(
         &self,
         candidate_qr_token: &str,
@@ -502,33 +787,17 @@ impl AppState {
         model: String,
         platform: String,
     ) -> Option<PairedDevice> {
-        let mut paired_out = None;
-        let mut replaced_old = false;
-        self.with_lock(|d| {
-            let expected = if d.config.qr_pair_token.len() > 24 {
-                &d.config.qr_pair_token[..24]
-            } else {
-                &d.config.qr_pair_token
-            };
-            if !constant_time_eq(candidate_qr_token.trim(), expected)
-                && !constant_time_eq(candidate_qr_token.trim(), &d.config.qr_pair_token)
-            {
-                return;
-            }
-            let now = unix_now();
-            let (paired, was_existing) =
-                upsert_paired_device(&mut d.config, device_id, device_name, model, platform, now);
-            replaced_old = was_existing;
-            d.save_config_or_log();
-            paired_out = Some(paired);
-        });
-        if replaced_old {
-            self.broadcast(ServerMessage::Unpaired);
+        match self.pair_with_qr_token_checked(
+            "local",
+            candidate_qr_token,
+            device_id,
+            device_name,
+            model,
+            platform,
+        ) {
+            QrVerifyResult::Ok(dev) => Some(dev),
+            _ => None,
         }
-        if let Some(ref dev) = paired_out {
-            self.push_activity(format!("Paired with {} via QR code", dev.name));
-        }
-        paired_out
     }
 
     pub fn approve_pairing(&self, request_id: &str) -> Option<PairedDevice> {
@@ -571,7 +840,7 @@ impl AppState {
             self.broadcast(ServerMessage::Unpaired);
         }
         if let Some(ref dev) = paired_out {
-            self.push_activity(format!("Paired with {}", dev.name));
+            self.push_activity(format!("Paired with {}", dev.display_name()));
         }
         paired_out
     }
@@ -652,15 +921,35 @@ impl AppState {
 
     pub fn toggle_muted_app(&self, app_name: &str) {
         self.with_lock(|d| {
+            let any_muted = d.config.paired_devices.iter().any(|dev| {
+                dev.muted_apps
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(app_name))
+            });
             for dev in &mut d.config.paired_devices {
-                if let Some(pos) = dev.muted_apps.iter().position(|a| a.eq_ignore_ascii_case(app_name)) {
-                    dev.muted_apps.remove(pos);
-                } else {
+                if any_muted {
+                    dev.muted_apps
+                        .retain(|a| !a.eq_ignore_ascii_case(app_name));
+                } else if !dev
+                    .muted_apps
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(app_name))
+                {
                     dev.muted_apps.push(app_name.to_string());
                 }
             }
             d.save_config_or_log();
         });
+    }
+
+    pub fn paired_display_name(&self, device_id: &str) -> Option<String> {
+        self.with_lock(|d| {
+            d.config
+                .paired_devices
+                .iter()
+                .find(|x| x.device_id == device_id)
+                .map(|x| x.display_name().to_string())
+        })
     }
 
     pub fn is_app_muted(&self, device_id: &str, app_name: &str) -> bool {
@@ -727,10 +1016,36 @@ impl AppState {
         });
     }
 
+    #[allow(dead_code)]
     pub fn register_client(&self, paired: &PairedDevice, addr: String) -> u64 {
-        let conn_id = self.with_lock(|d| {
-            // Evict any stale half-open session for the same device so UI state stays deterministic.
-            d.clients.retain(|_, c| c.device_id != paired.device_id);
+        self.register_client_with_evict(paired, addr).0
+    }
+
+    /// Register a WebSocket client and immediately signal any previous connection
+    /// for the same `device_id` to terminate via its `evict_notify`.
+    pub fn register_client_with_evict(
+        &self,
+        paired: &PairedDevice,
+        addr: String,
+    ) -> (u64, Arc<Notify>) {
+        let evict_notify = Arc::new(Notify::new());
+        let (conn_id, evicted, display_name) = self.with_lock(|d| {
+            let mut evicted = Vec::new();
+            d.clients.retain(|_, c| {
+                if c.device_id == paired.device_id {
+                    evicted.push(c.evict_notify.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            let display_name = d
+                .config
+                .paired_devices
+                .iter()
+                .find(|x| x.device_id == paired.device_id)
+                .map(|x| x.display_name().to_string())
+                .unwrap_or_else(|| paired.display_name().to_string());
             let id = d.next_conn_id;
             d.next_conn_id += 1;
             d.clients.insert(
@@ -738,19 +1053,24 @@ impl AppState {
                 ConnectedDevice {
                     conn_id: id,
                     device_id: paired.device_id.clone(),
-                    name: paired.display_name().to_string(),
+                    name: display_name.clone(),
+                    reported_name: paired.name.clone(),
                     model: paired.model.clone(),
                     platform: paired.platform.clone(),
                     addr,
                     connected_unix: unix_now(),
                     telemetry: DeviceTelemetry::default(),
                     media: MediaState::default(),
+                    evict_notify: evict_notify.clone(),
                 },
             );
-            id
+            (id, evicted, display_name)
         });
-        self.push_activity(format!("{} connected", paired.display_name()));
-        conn_id
+        for old_notify in evicted {
+            old_notify.notify_waiters();
+        }
+        self.push_activity(format!("{display_name} connected"));
+        (conn_id, evict_notify)
     }
 
     pub fn update_client_info(&self, conn_id: u64, name: String, model: String, platform: String) {
@@ -769,6 +1089,9 @@ impl AppState {
                     .filter(|s| !s.trim().is_empty())
             });
             if let Some(client) = d.clients.get_mut(&conn_id) {
+                if !trimmed_name.is_empty() {
+                    client.reported_name = trimmed_name.clone();
+                }
                 if let Some(ref custom) = saved_custom {
                     client.name = custom.clone();
                 } else if !trimmed_name.is_empty() {
@@ -785,17 +1108,39 @@ impl AppState {
                     if !trimmed_name.is_empty() {
                         trimmed_name
                     } else {
-                        client.name.clone()
+                        client.reported_name.clone()
                     },
                     client.model.clone(),
+                    client.platform.clone(),
                 ));
             }
-            if let Some((id, new_name, new_model)) = dev_id {
-                if let Some(paired) = d.config.paired_devices.iter_mut().find(|x| x.device_id == id) {
-                    paired.name = new_name;
-                    paired.model = new_model;
-                    paired.last_seen_unix = unix_now();
-                    d.save_config_or_log();
+            if let Some((id, new_name, new_model, new_platform)) = dev_id {
+                if let Some(paired) = d
+                    .config
+                    .paired_devices
+                    .iter_mut()
+                    .find(|x| x.device_id == id)
+                {
+                    let now = unix_now();
+                    let metadata_changed = (!new_name.is_empty() && paired.name != new_name)
+                        || (!new_model.is_empty() && paired.model != new_model)
+                        || (!new_platform.is_empty() && paired.platform != new_platform);
+                    if !new_name.is_empty() {
+                        paired.name = new_name;
+                    }
+                    if !new_model.is_empty() {
+                        paired.model = new_model;
+                    }
+                    if !new_platform.is_empty() {
+                        paired.platform = new_platform;
+                    }
+                    if metadata_changed
+                        || now.saturating_sub(paired.last_seen_unix)
+                            >= CLIENT_INFO_PERSIST_INTERVAL_SECS
+                    {
+                        paired.last_seen_unix = now;
+                        d.save_config_or_log();
+                    }
                 }
             }
         });
@@ -819,10 +1164,6 @@ impl AppState {
 
     pub fn has_connected_clients(&self) -> bool {
         self.with_lock(|d| !d.clients.is_empty())
-    }
-
-    pub fn pc_media(&self) -> crate::media::PcMediaInfo {
-        self.with_lock(|d| d.last_pc_media.clone())
     }
 
     pub fn set_audio_feedback(&self, message: String, ok: bool) {
@@ -877,21 +1218,50 @@ impl AppState {
         })
     }
 
+    pub fn client_reported_name(&self, conn_id: u64) -> String {
+        self.with_lock(|d| {
+            d.clients
+                .get(&conn_id)
+                .map(|c| c.reported_name.clone())
+                .unwrap_or_else(|| "Phone".to_string())
+        })
+    }
+
     pub fn record_clipboard(&self, text: String, source: String) -> Option<ClipboardEntry> {
+        self.record_clipboard_with_prev_hash(text, source)
+            .map(|(entry, _, _)| entry)
+    }
+
+    /// Record clipboard text immediately (before writing the OS clipboard so watchers
+    /// suppress the echo). Returns `(entry, new_hash, prev_hash)` so callers can roll
+    /// back `last_clipboard_hash` if the OS clipboard write fails.
+    pub fn record_clipboard_with_prev_hash(
+        &self,
+        text: String,
+        source: String,
+    ) -> Option<(ClipboardEntry, String, String)> {
         let hash = hash_text(&text);
         self.with_lock(|d| {
             if d.last_clipboard_hash == hash {
                 return None;
             }
-            d.last_clipboard_hash = hash;
+            let prev_hash = std::mem::replace(&mut d.last_clipboard_hash, hash.clone());
             let entry = ClipboardEntry {
                 text,
                 source,
                 timestamp_unix: unix_now(),
             };
             push_bounded(&mut d.clipboard_history, entry.clone(), MAX_HISTORY_ITEMS);
-            Some(entry)
+            Some((entry, hash, prev_hash))
         })
+    }
+
+    pub fn rollback_clipboard_hash(&self, failed_hash: &str, prev_hash: &str) {
+        self.with_lock(|d| {
+            if d.last_clipboard_hash == failed_hash {
+                d.last_clipboard_hash = prev_hash.to_string();
+            }
+        });
     }
 
     pub fn is_same_clipboard(&self, text: &str) -> bool {
@@ -994,62 +1364,111 @@ impl AppState {
         }
     }
 
+    #[cfg(test)]
     pub fn begin_transfer(
         &self,
         file_name: String,
         direction: &'static str,
         total_bytes: Option<u64>,
     ) -> u64 {
-        self.with_lock(|d| {
+        self.begin_transfer_detailed(file_name.clone(), file_name, None, direction, total_bytes).0
+    }
+
+    pub fn begin_transfer_detailed(
+        &self,
+        original_name: String,
+        saved_name: String,
+        client_transfer_id: Option<String>,
+        direction: &'static str,
+        total_bytes: Option<u64>,
+    ) -> (u64, Arc<AtomicBool>, Arc<Notify>) {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel_notify = Arc::new(Notify::new());
+        let id = self.with_lock(|d| {
             let id = d.next_transfer_id;
             d.next_transfer_id += 1;
             d.active_transfers.insert(
                 id,
                 ActiveTransfer {
                     id,
-                    file_name,
+                    file_name: saved_name.clone(),
+                    original_name,
+                    saved_name,
+                    client_transfer_id,
                     direction,
                     transferred_bytes: 0,
                     total_bytes,
-                    cancelled: Arc::new(AtomicBool::new(false)),
+                    cancelled: cancelled.clone(),
+                    cancel_notify: cancel_notify.clone(),
                 },
             );
             id
-        })
+        });
+        (id, cancelled, cancel_notify)
     }
 
     pub fn is_transfer_cancelled(&self, id: u64) -> bool {
         self.with_lock(|d| {
             d.active_transfers
                 .get(&id)
-                .map(|t| t.cancelled.load(Ordering::Relaxed))
+                .map(|t| t.cancelled.load(Ordering::Acquire))
                 .unwrap_or(true)
         })
     }
 
     /// Cancels an active transfer by ID, signaling the streaming task to abort
     /// and removing it from active transfers immediately.
+    #[cfg(test)]
     pub fn cancel_transfer(&self, id: u64) -> Option<String> {
-        let name = self.with_lock(|d| {
+        self.cancel_transfer_with_meta(id).map(|(name, _)| name)
+    }
+
+    /// Cancels an active transfer by ID and returns `(file_name, client_transfer_id)`.
+    pub fn cancel_transfer_with_meta(&self, id: u64) -> Option<(String, Option<String>)> {
+        let out = self.with_lock(|d| {
             let t = d.active_transfers.remove(&id)?;
-            t.cancelled.store(true, Ordering::Relaxed);
-            Some(t.file_name)
+            t.cancelled.store(true, Ordering::Release);
+            t.cancel_notify.notify_waiters();
+            Some((t.file_name, t.client_transfer_id))
         });
-        if let Some(ref file_name) = name {
+        if let Some((ref file_name, _)) = out {
             self.push_activity(format!("Cancelled transfer: {file_name}"));
         }
-        name
+        out
     }
 
     /// Cancels any active transfer matching `file_name` (triggered by the peer).
+    #[allow(dead_code)]
     pub fn cancel_transfer_by_name(&self, file_name: &str) -> bool {
+        self.cancel_transfer_matching(file_name, None)
+    }
+
+    /// Cancels active transfer(s) matching `transfer_id` (preferred) or exact
+    /// `saved_name` / `original_name` / `file_name`.
+    /// Rejects empty `file_name` when `transfer_id` is absent or empty.
+    pub fn cancel_transfer_matching(&self, file_name: &str, transfer_id: Option<&str>) -> bool {
+        let clean_tid = transfer_id.map(str::trim).filter(|s| !s.is_empty());
+        let clean_name = file_name.trim();
+        if clean_tid.is_none() && clean_name.is_empty() {
+            return false;
+        }
+
         let matched = self.with_lock(|d| {
             let ids: Vec<u64> = d
                 .active_transfers
                 .iter()
-                .filter(|(_, t)| file_name.is_empty() || t.file_name == file_name)
+                .filter(|(_, t)| {
+                    if let Some(tid) = clean_tid {
+                        t.client_transfer_id.as_deref() == Some(tid)
+                    } else {
+                        t.file_name == clean_name
+                            || t.saved_name == clean_name
+                            || t.original_name == clean_name
+                    }
+                })
                 .map(|(id, t)| {
-                    t.cancelled.store(true, Ordering::Relaxed);
+                    t.cancelled.store(true, Ordering::Release);
+                    t.cancel_notify.notify_waiters();
                     *id
                 })
                 .collect();
@@ -1059,11 +1478,7 @@ impl AppState {
             !ids.is_empty()
         });
         if matched {
-            let label = if file_name.is_empty() {
-                "active transfer"
-            } else {
-                file_name
-            };
+            let label = clean_tid.unwrap_or(clean_name);
             self.push_activity(format!("Transfer cancelled by phone: {label}"));
         }
         matched
@@ -1082,6 +1497,10 @@ impl AppState {
             d.active_transfers.remove(&id);
         });
     }
+}
+
+fn qr_token_prefix(token: &str) -> String {
+    token.chars().take(24).collect()
 }
 
 fn push_bounded<T>(deque: &mut VecDeque<T>, item: T, max_len: usize) {
@@ -1160,11 +1579,21 @@ fn load_or_init_config(
 
     let raw = std::fs::read_to_string(config_path)
         .with_context(|| format!("Failed to read {}", config_path.display()))?;
+    let _ = crate::security::ensure_unix_mode_0600(config_path);
     match serde_json::from_str::<AppConfig>(&raw) {
         Ok(mut parsed) => {
             let _ = std::fs::create_dir_all(&parsed.download_dir);
+            let mut should_save = false;
             if parsed.outbox_dir.trim().is_empty() {
                 parsed.outbox_dir = outbox_dir.to_string_lossy().to_string();
+                should_save = true;
+            }
+            if parsed.qr_pair_token_created_unix == 0 {
+                parsed.qr_pair_token_created_unix = unix_now();
+                should_save = true;
+            }
+            if should_save {
+                let _ = save_config_to(config_path, &parsed);
             }
             let _ = std::fs::create_dir_all(&parsed.outbox_dir);
             Ok((parsed, None))
@@ -1174,12 +1603,18 @@ fn load_or_init_config(
             bak_os.push(".bak");
             let bak_path = PathBuf::from(bak_os);
             let backup_note = match std::fs::rename(config_path, &bak_path) {
-                Ok(()) => format!("backed up corrupt config to {}", bak_path.display()),
+                Ok(()) => {
+                    let _ = crate::security::ensure_unix_mode_0600(&bak_path);
+                    format!("backed up corrupt config to {}", bak_path.display())
+                }
                 Err(rename_err) => match std::fs::copy(config_path, &bak_path) {
-                    Ok(_) => format!(
-                        "copied corrupt config to {} (rename failed: {rename_err})",
-                        bak_path.display()
-                    ),
+                    Ok(_) => {
+                        let _ = crate::security::ensure_unix_mode_0600(&bak_path);
+                        format!(
+                            "copied corrupt config to {} (rename failed: {rename_err})",
+                            bak_path.display()
+                        )
+                    }
                     Err(copy_err) => format!("failed to back up corrupt config: {copy_err}"),
                 },
             };
@@ -1206,10 +1641,14 @@ fn save_config_to(path: &Path, cfg: &AppConfig) -> Result<()> {
     let tmp_path = PathBuf::from(tmp_os);
 
     {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts
             .open(&tmp_path)
             .with_context(|| format!("Failed to open temp config {}", tmp_path.display()))?;
         file.write_all(json.as_bytes())
@@ -1217,6 +1656,7 @@ fn save_config_to(path: &Path, cfg: &AppConfig) -> Result<()> {
         file.sync_all()
             .with_context(|| format!("Failed to sync temp config {}", tmp_path.display()))?;
     }
+    let _ = crate::security::ensure_unix_mode_0600(&tmp_path);
 
     if let Err(err) = std::fs::rename(&tmp_path, path) {
         let _ = std::fs::remove_file(&tmp_path);
@@ -1228,6 +1668,7 @@ fn save_config_to(path: &Path, cfg: &AppConfig) -> Result<()> {
             )
         });
     }
+    let _ = crate::security::ensure_unix_mode_0600(path);
     Ok(())
 }
 
@@ -1323,6 +1764,11 @@ mod tests {
             pin_failed_attempts: 0,
             pin_locked_until_unix: 0,
             pin_ip_attempts: HashMap::new(),
+            qr_ip_attempts: HashMap::new(),
+            pair_request_ip_attempts: HashMap::new(),
+            last_pair_toast_at: None,
+            last_pair_toast_by_device: HashMap::new(),
+            local_ipc_secret: String::new(),
             last_pc_media: crate::media::PcMediaInfo::default(),
             last_audio_feedback: None,
             last_status_message: String::new(),
@@ -1475,6 +1921,262 @@ mod tests {
         }
 
         assert_eq!(state.with_lock(|d| d.active_transfers.len()), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancel_transfer_rejects_empty_and_matches_id_or_original_name() {
+        let dir = make_temp_dir("cancel_match");
+        let state = test_state(&dir);
+        let (tid1, flag1, _n1) = state.begin_transfer_detailed(
+            "report.pdf".into(),
+            "report (1).pdf".into(),
+            Some("tx-alpha".into()),
+            "receiving",
+            Some(1024),
+        );
+        let (tid2, flag2, _n2) = state.begin_transfer_detailed(
+            "report.pdf".into(),
+            "report (2).pdf".into(),
+            Some("tx-beta".into()),
+            "receiving",
+            Some(2048),
+        );
+
+        // Empty file_name without transfer_id must NOT cancel anything.
+        assert!(!state.cancel_transfer_matching("", None));
+        assert!(!state.cancel_transfer_matching("   ", Some("   ")));
+        assert!(!flag1.load(Ordering::Acquire));
+        assert!(!flag2.load(Ordering::Acquire));
+
+        // Cancelling by transfer_id targets only the matching transfer.
+        assert!(state.cancel_transfer_matching("report.pdf", Some("tx-alpha")));
+        assert!(flag1.load(Ordering::Acquire));
+        assert!(!flag2.load(Ordering::Acquire));
+        assert!(state.is_transfer_cancelled(tid1));
+        assert!(!state.is_transfer_cancelled(tid2));
+
+        // Cancelling by original_name matches deduped saved_name.
+        assert!(state.cancel_transfer_matching("report.pdf", None));
+        assert!(flag2.load(Ordering::Acquire));
+        assert_eq!(state.with_lock(|d| d.active_transfers.len()), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transfer_guard_deletes_partial_file_unless_finished() {
+        let dir = make_temp_dir("guard_partial");
+        let state = test_state(&dir);
+        let aborted_path = dir.join("aborted.bin");
+        let done_path = dir.join("done.bin");
+        std::fs::write(&aborted_path, b"partial").unwrap();
+        std::fs::write(&done_path, b"complete").unwrap();
+
+        let tid1 = state.begin_transfer("aborted.bin".into(), "receiving", Some(100));
+        {
+            let _guard = TransferGuard::with_partial_path(state.clone(), tid1, aborted_path.clone());
+            // Dropped without finish() -> removes partial file and active entry.
+        }
+        assert!(!aborted_path.exists());
+        assert_eq!(state.with_lock(|d| d.active_transfers.len()), 0);
+
+        let tid2 = state.begin_transfer("done.bin".into(), "receiving", Some(8));
+        {
+            let guard = TransferGuard::with_partial_path(state.clone(), tid2, done_path.clone());
+            guard.finish();
+        }
+        assert!(done_path.exists());
+        assert_eq!(state.with_lock(|d| d.active_transfers.len()), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pair_request_enforces_global_cap_per_ip_limit_and_toast_debounce() {
+        let dir = make_temp_dir("pair_cap");
+        let state = test_state(&dir);
+
+        // Fill global pending cap across distinct IPs (10 active max).
+        for i in 0..MAX_PENDING_PAIRINGS {
+            let ip = format!("192.168.1.{}", 10 + i);
+            let res = state.create_pairing_request_checked(
+                &ip,
+                format!("dev-{i}"),
+                format!("Phone {i}"),
+                "Model".into(),
+                "android".into(),
+            );
+            assert!(matches!(res, PairRequestResult::Created(_)));
+        }
+        // 11th distinct device hits global cap -> RateLimited.
+        let capped = state.create_pairing_request_checked(
+            "192.168.1.99",
+            "dev-overflow".into(),
+            "Overflow".into(),
+            "Model".into(),
+            "android".into(),
+        );
+        assert!(matches!(capped, PairRequestResult::RateLimited { .. }));
+
+        // Per-IP limit blocks flooding even when replacing same device_id.
+        let flood_ip = "192.168.1.10";
+        for _ in 1..PAIR_REQUEST_MAX_IP_PER_WINDOW {
+            let res = state.create_pairing_request_checked(
+                flood_ip,
+                "dev-0".into(),
+                "Phone 0".into(),
+                "Model".into(),
+                "android".into(),
+            );
+            assert!(matches!(res, PairRequestResult::Created(_)));
+        }
+        let limited = state.create_pairing_request_checked(
+            flood_ip,
+            "dev-0".into(),
+            "Phone 0".into(),
+            "Model".into(),
+            "android".into(),
+        );
+        assert!(matches!(limited, PairRequestResult::RateLimited { .. }));
+
+        // Toast debounce suppresses rapid back-to-back toasts.
+        assert!(state.should_emit_pair_toast("dev-a"));
+        assert!(!state.should_emit_pair_toast("dev-b"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qr_token_utf8_prefix_rate_limit_and_ttl() {
+        let dir = make_temp_dir("qr_sec");
+        let state = test_state(&dir);
+        // Hand-edited multi-byte token must not panic on slicing.
+        state.with_lock(|d| {
+            d.config.qr_pair_token = "éééééééééééééééééééééééééé".to_string();
+        });
+        let payload = state.qr_pairing_payload();
+        assert!(payload.contains("token="));
+
+        // 5 failed attempts rate-limit the IP.
+        for _ in 0..QR_MAX_IP_ATTEMPTS {
+            assert!(matches!(
+                state.pair_with_qr_token_checked(
+                    "10.0.0.9",
+                    "wrong-token",
+                    "d1".into(),
+                    "P1".into(),
+                    "M1".into(),
+                    "android".into(),
+                ),
+                QrVerifyResult::InvalidOrExpired
+            ));
+        }
+        assert!(matches!(
+            state.pair_with_qr_token_checked(
+                "10.0.0.9",
+                "wrong-token",
+                "d1".into(),
+                "P1".into(),
+                "M1".into(),
+                "android".into(),
+            ),
+            QrVerifyResult::RateLimited { .. }
+        ));
+
+        // Expired token is rejected from a fresh IP.
+        let valid_tok = state.with_lock(|d| {
+            d.config.qr_pair_token = "0123456789abcdef0123456789abcdef".to_string();
+            d.config.qr_pair_token_created_unix = unix_now().saturating_sub(QR_TOKEN_TTL_SECS + 10);
+            d.config.qr_pair_token.clone()
+        });
+        assert!(matches!(
+            state.pair_with_qr_token_checked(
+                "10.0.0.10",
+                &valid_tok,
+                "d2".into(),
+                "P2".into(),
+                "M2".into(),
+                "android".into(),
+            ),
+            QrVerifyResult::InvalidOrExpired
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn toggle_muted_app_consistent_across_mixed_devices() {
+        let dir = make_temp_dir("mute_toggle");
+        let state = test_state(&dir);
+        state.with_lock(|d| {
+            d.config.paired_devices.push(PairedDevice {
+                device_id: "d1".into(),
+                name: "P1".into(),
+                custom_name: None,
+                model: "M".into(),
+                platform: "android".into(),
+                token: "t1".into(),
+                paired_unix: 1,
+                last_seen_unix: 1,
+                muted_apps: vec!["Chat".into()],
+            });
+            d.config.paired_devices.push(PairedDevice {
+                device_id: "d2".into(),
+                name: "P2".into(),
+                custom_name: None,
+                model: "M".into(),
+                platform: "android".into(),
+                token: "t2".into(),
+                paired_unix: 1,
+                last_seen_unix: 1,
+                muted_apps: vec![],
+            });
+        });
+
+        // Any muted -> unmutes ALL.
+        state.toggle_muted_app("chat");
+        assert!(!state.is_app_muted("d1", "Chat"));
+        assert!(!state.is_app_muted("d2", "Chat"));
+
+        // None muted -> mutes ALL.
+        state.toggle_muted_app("Chat");
+        assert!(state.is_app_muted("d1", "Chat"));
+        assert!(state.is_app_muted("d2", "Chat"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_client_info_debounces_unchanged_saves_and_clipboard_rollback() {
+        let dir = make_temp_dir("debounce_clip");
+        let state = test_state(&dir);
+        let cfg_path = state.with_lock(|d| d.config_path.clone());
+        let pin = state.generate_or_get_pin();
+        let paired = match state.pair_with_pin(
+            "192.168.1.42",
+            &pin,
+            "dev-db".into(),
+            "Phone".into(),
+            "ModelA".into(),
+            "android".into(),
+        ) {
+            PinVerifyResult::Ok(p) => p,
+            other => panic!("expected Ok, got {other:?}"),
+        };
+        let conn_id = state.register_client(&paired, "192.168.1.42".into());
+
+        // Remove config.json to detect whether update_client_info triggers a disk write.
+        let _ = std::fs::remove_file(&cfg_path);
+        state.update_client_info(conn_id, "Phone".into(), "ModelA".into(), "android".into());
+        assert!(!cfg_path.exists(), "unchanged DeviceInfo within 60s must not fsync");
+
+        // Meaningful metadata change DOES persist immediately.
+        state.update_client_info(conn_id, "Phone".into(), "ModelB".into(), "android".into());
+        assert!(cfg_path.exists(), "changed DeviceInfo must persist");
+
+        // Clipboard hash rollback allows retrying after a failed OS write.
+        let (_e, h1, prev) = state
+            .record_clipboard_with_prev_hash("hello".into(), "Phone".into())
+            .unwrap();
+        assert!(state.is_same_clipboard("hello"));
+        state.rollback_clipboard_hash(&h1, &prev);
+        assert!(!state.is_same_clipboard("hello"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

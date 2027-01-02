@@ -1,17 +1,27 @@
 package dev.litelink.android
 
 import android.app.Activity
+import android.content.ClipboardManager
 import android.os.Bundle
 import android.widget.Toast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Tiny translucent activity invoked from the Notification Center "Push Clip" button.
- * Android 10+ only allows reading the system clipboard when an app briefly holds window
- * focus, so this captures focus once, pushes the clipboard to the PC, and exits immediately.
+ * Tiny translucent activity invoked from the Notification Center "Push Clip" button
+ * and the Quick Settings tile. Android 10+ only allows reading the system clipboard
+ * when an app briefly holds window focus, so this captures focus once, enforces the
+ * 512 KB cap, sends via the active service (or HTTP fallback on cold start), reports
+ * the real outcome, and exits immediately.
  */
 class NotificationActionActivity : Activity() {
     private val handled = AtomicBoolean(false)
+    private val actionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,21 +41,58 @@ class NotificationActionActivity : Activity() {
             return
         }
 
-        LiteLinkService.start(this)
-        val svc = LiteLinkService.activeInstance
-        if (svc == null) {
-            Toast.makeText(this, "Starting LiteLink sync…", Toast.LENGTH_SHORT).show()
+        // Read clipboard immediately while this activity holds window focus.
+        val cm = getSystemService(ClipboardManager::class.java)
+        val text = runCatching {
+            cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+        }.getOrNull()
+        if (text.isNullOrEmpty()) {
+            Toast.makeText(this, "Copy text first, then tap Push Clip", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        val byteLen = text.toByteArray(Charsets.UTF_8).size
+        if (byteLen > LiteLinkService.MAX_CLIPBOARD_BYTES) {
+            Toast.makeText(this, "Clipboard text is too large (max 512 KB)", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
 
-        val pushed = svc.pushClipboardNow(auto = false)
-        val msg = if (pushed) {
-            "Clipboard sent to ${paired.displayName}"
-        } else {
-            "Copy text first, then tap Push Clip"
+        val appCtx = applicationContext
+        LiteLinkService.start(appCtx)
+
+        actionScope.launch {
+            // Give a cold-started LiteLinkService up to 1.5s to bind and connect.
+            var svc = LiteLinkService.activeInstance
+            if (svc == null) {
+                repeat(15) {
+                    delay(100)
+                    svc = LiteLinkService.activeInstance
+                    if (svc != null) return@repeat
+                }
+            }
+
+            val currentSvc = svc
+            val result = if (currentSvc != null && LiteLinkService.connected.value) {
+                currentSvc.pushClipboardTextResult(text, auto = false)
+            } else {
+                LiteLinkService.uploadTextToPc(paired, text)
+            }
+
+            val msg = result.fold(
+                onSuccess = { "Clipboard sent to ${paired.displayName}" },
+                onFailure = { err ->
+                    val detail = err.message?.trim()?.take(80).orEmpty()
+                    if (detail.isNotBlank()) "Clipboard not sent: $detail"
+                    else "Could not reach ${paired.displayName}"
+                }
+            )
+            withContext(Dispatchers.Main) {
+                Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show()
+                if (!isFinishing && !isDestroyed) {
+                    finish()
+                }
+            }
         }
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-        finish()
     }
 }

@@ -50,20 +50,59 @@ fn restore_win32_window() {
     const SW_SHOW: i32 = 5;
     const SW_RESTORE: i32 = 9;
 
+    struct SearchCtx {
+        target_pid: u32,
+        found_hwnd: *mut c_void,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcessId() -> u32;
+    }
+
     #[link(name = "user32")]
     extern "system" {
-        fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> *mut c_void;
+        fn EnumWindows(
+            lp_enum_func: extern "system" fn(*mut c_void, isize) -> i32,
+            l_param: isize,
+        ) -> i32;
+        fn GetWindowThreadProcessId(hwnd: *mut c_void, lpdw_process_id: *mut u32) -> u32;
+        fn GetWindowTextW(hwnd: *mut c_void, lp_string: *mut u16, n_max_count: i32) -> i32;
         fn ShowWindow(hwnd: *mut c_void, n_cmd_show: i32) -> i32;
         fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
     }
 
-    let title: Vec<u16> = "LiteLink\0".encode_utf16().collect();
+    extern "system" fn enum_proc(hwnd: *mut c_void, l_param: isize) -> i32 {
+        let ctx = unsafe { &mut *(l_param as *mut SearchCtx) };
+        let mut pid: u32 = 0;
+        unsafe {
+            let _ = GetWindowThreadProcessId(hwnd, &mut pid);
+        }
+        if pid != ctx.target_pid {
+            return 1;
+        }
+        let mut buf = [0u16; 64];
+        let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        if len > 0 {
+            let title = String::from_utf16_lossy(&buf[..len as usize]);
+            if title == "LiteLink" {
+                ctx.found_hwnd = hwnd;
+                return 0;
+            }
+        }
+        1
+    }
+
+    let mut ctx = SearchCtx {
+        target_pid: unsafe { GetCurrentProcessId() },
+        found_hwnd: std::ptr::null_mut(),
+    };
     unsafe {
-        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-        if !hwnd.is_null() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-            let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(hwnd);
+        let _ = EnumWindows(enum_proc, &mut ctx as *mut SearchCtx as isize);
+        if !ctx.found_hwnd.is_null() {
+            let _ = ShowWindow(ctx.found_hwnd, SW_RESTORE);
+            let _ = ShowWindow(ctx.found_hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(ctx.found_hwnd);
         }
     }
 }
@@ -81,26 +120,34 @@ pub fn take_show_request() -> bool {
     SHOW_REQUESTED.swap(false, Ordering::Relaxed)
 }
 
+fn build_loopback_request(port: u16, method: &str, path: &str, secret: Option<&str>) -> String {
+    let extra_header = if method == "POST" {
+        "Content-Length: 0\r\n"
+    } else {
+        ""
+    };
+    let secret_header = secret
+        .map(|s| format!("{}: {s}\r\n", crate::security::LOCAL_IPC_SECRET_HEADER))
+        .unwrap_or_default();
+    format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{secret_header}{extra_header}Connection: close\r\n\r\n"
+    )
+}
+
 fn loopback_request(port: u16, method: &str, path: &str) -> Option<String> {
     use std::io::{Read, Write};
     use std::net::{Shutdown, SocketAddr, TcpStream};
     use std::time::Duration;
 
     let addr = format!("127.0.0.1:{port}").parse::<SocketAddr>().ok()?;
-    let extra_header = if method == "POST" {
-        "Content-Length: 0\r\n"
-    } else {
-        ""
-    };
+    let secret = crate::security::read_local_ipc_secret();
+    let req = build_loopback_request(port, method, path, secret.as_deref());
 
     // Retry briefly in case the existing instance is still finishing HTTP bind.
     for attempt in 0..3 {
         if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(600)) {
             let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
             let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
-            let req = format!(
-                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra_header}Connection: close\r\n\r\n"
-            );
             if stream.write_all(req.as_bytes()).is_ok() {
                 let _ = stream.flush();
                 let _ = stream.shutdown(Shutdown::Write);
@@ -147,7 +194,7 @@ fn ping_existing_instance(port: u16) -> Option<String> {
     parse_show_response_mode(&resp)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn request_headless_handoff(port: u16) {
     let _ = loopback_request(port, "POST", "/api/internal/handoff");
 }
@@ -194,9 +241,32 @@ mod win_single {
             unsafe {
                 let _ = CloseHandle(handle);
             }
-            if !is_headless {
-                let _ = super::ping_existing_instance(port);
+            if is_headless {
+                return None;
             }
+            let mode = super::ping_existing_instance(port);
+            if mode.as_deref() != Some("headless") {
+                return None;
+            }
+
+            // Existing instance is headless: ask it to exit cleanly (code 0)
+            // and wait up to 2s (50ms poll) to acquire the mutex and open GUI.
+            super::request_headless_handoff(port);
+            for _ in 0..40 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let retry_handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+                if retry_handle.is_null() {
+                    return Some(InstanceGuard(std::ptr::null_mut()));
+                }
+                let retry_err = unsafe { GetLastError() };
+                if retry_err != ERROR_ALREADY_EXISTS {
+                    return Some(InstanceGuard(retry_handle));
+                }
+                unsafe {
+                    let _ = CloseHandle(retry_handle);
+                }
+            }
+            eprintln!("[litelink] Timed out waiting for headless instance handoff.");
             return None;
         }
         Some(InstanceGuard(handle))
@@ -209,14 +279,25 @@ pub use win_single::acquire_or_focus;
 #[cfg(target_os = "linux")]
 mod linux_single {
     use std::fs::{self, File, OpenOptions};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::os::unix::io::AsRawFd;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     const LOCK_EX: i32 = 2;
     const LOCK_NB: i32 = 4;
 
+    #[cfg(target_arch = "x86_64")]
+    const O_NOFOLLOW: i32 = 0x20000;
+    #[cfg(target_arch = "aarch64")]
+    const O_NOFOLLOW: i32 = 0x8000;
+
     extern "C" {
         fn flock(fd: i32, operation: i32) -> i32;
+        fn geteuid() -> u32;
+    }
+
+    fn current_euid() -> u32 {
+        unsafe { geteuid() }
     }
 
     /// Holds the locked file descriptor open for the lifetime of the process.
@@ -226,21 +307,62 @@ mod linux_single {
         _file: File,
     }
 
-    fn lock_file_path() -> PathBuf {
+    fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+        if let Ok(meta) = fs::symlink_metadata(dir) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(format!("Refused invalid lock directory {}", dir.display()));
+            }
+            if meta.uid() != current_euid() {
+                return Err(format!("Lock directory {} not owned by user", dir.display()));
+            }
+        } else {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(|e| format!("Failed creating lock dir {}: {e}", dir.display()))?;
+        }
+        let meta = fs::symlink_metadata(dir)
+            .map_err(|e| format!("Failed inspecting lock dir {}: {e}", dir.display()))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != current_euid() {
+            return Err(format!("Lock directory {} failed safety check", dir.display()));
+        }
+        if (meta.permissions().mode() & 0o077) != 0 {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o700);
+            fs::set_permissions(dir, perms)
+                .map_err(|e| format!("Failed restricting lock dir {}: {e}", dir.display()))?;
+        }
+        Ok(())
+    }
+
+    fn lock_file_path() -> Result<PathBuf, String> {
         if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
             let dir = PathBuf::from(runtime_dir);
-            if !dir.as_os_str().is_empty() && dir.is_dir() {
-                return dir.join("litelink.lock");
+            if dir.is_absolute() {
+                if let Ok(meta) = fs::symlink_metadata(&dir) {
+                    if !meta.file_type().is_symlink()
+                        && meta.is_dir()
+                        && meta.uid() == current_euid()
+                        && (meta.permissions().mode() & 0o077) == 0
+                    {
+                        return Ok(dir.join("litelink.lock"));
+                    }
+                }
             }
         }
         if let Some(base) = directories::BaseDirs::new() {
             let dir = base.config_dir().join("litelink");
-            if fs::create_dir_all(&dir).is_ok() {
-                return dir.join("litelink.lock");
+            if ensure_private_dir(&dir).is_ok() {
+                return Ok(dir.join("litelink.lock"));
             }
         }
-        let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
-        PathBuf::from(format!("/tmp/litelink-{user}.lock"))
+        if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+            let dir = PathBuf::from(home).join(".cache").join("litelink");
+            ensure_private_dir(&dir)?;
+            return Ok(dir.join("litelink.lock"));
+        }
+        Err("No private per-user runtime or config directory available for lock file".to_string())
     }
 
     fn write_lock_mode(file: &mut File, is_headless: bool) {
@@ -253,31 +375,81 @@ mod linux_single {
     }
 
     pub fn acquire_or_focus(port: u16, is_headless: bool) -> Option<InstanceGuard> {
-        let lock_path = lock_file_path();
-        if let Some(parent) = lock_path.parent() {
-            let _ = fs::create_dir_all(parent);
+        let lock_path = match lock_file_path() {
+            Ok(p) => p,
+            Err(err) => {
+                eprintln!("[litelink] Error: {err}");
+                return None;
+            }
+        };
+
+        let pre_meta = match fs::symlink_metadata(&lock_path) {
+            Ok(m) => {
+                if m.file_type().is_symlink() || !m.is_file() || m.uid() != current_euid() {
+                    eprintln!(
+                        "[litelink] Refused unsafe lock file {}",
+                        lock_path.display()
+                    );
+                    return None;
+                }
+                Some(m)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                eprintln!(
+                    "[litelink] Could not inspect lock file {}: {e}",
+                    lock_path.display()
+                );
+                return None;
+            }
+        };
+
+        let mut opts = OpenOptions::new();
+        opts.create(true).read(true).write(true).mode(0o600);
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            opts.custom_flags(O_NOFOLLOW);
         }
 
-        let mut file = match OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .open(&lock_path)
-        {
+        let mut file = match opts.open(&lock_path) {
             Ok(f) => f,
             Err(err) => {
                 eprintln!(
-                    "[litelink] Warning: could not open lock file {}: {err}",
+                    "[litelink] Error: could not open lock file {}: {err}",
                     lock_path.display()
                 );
-                return Some(InstanceGuard {
-                    _file: match File::open("/dev/null") {
-                        Ok(f) => f,
-                        Err(_) => return None,
-                    },
-                });
+                return None;
             }
         };
+
+        let post_meta = match file.metadata() {
+            Ok(m) => m,
+            Err(err) => {
+                eprintln!("[litelink] Error: could not stat lock file: {err}");
+                return None;
+            }
+        };
+        if !post_meta.is_file() || post_meta.uid() != current_euid() {
+            eprintln!(
+                "[litelink] Refused lock file {} after open verification",
+                lock_path.display()
+            );
+            return None;
+        }
+        if let Some(pre) = pre_meta {
+            if pre.dev() != post_meta.dev() || pre.ino() != post_meta.ino() {
+                eprintln!(
+                    "[litelink] Refused lock file {}: path changed during open",
+                    lock_path.display()
+                );
+                return None;
+            }
+        }
+        if (post_meta.permissions().mode() & 0o777) != 0o600 {
+            let mut perms = post_meta.permissions();
+            perms.set_mode(0o600);
+            let _ = file.set_permissions(perms);
+        }
 
         let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
         if rc != 0 {
@@ -317,4 +489,26 @@ pub struct InstanceGuard;
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn acquire_or_focus(_port: u16, _is_headless: bool) -> Option<InstanceGuard> {
     Some(InstanceGuard)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_loopback_request_with_secret_and_no_csrf_headers() {
+        let req = build_loopback_request(47890, "POST", "/api/internal/handoff", Some("abcd"));
+        assert!(req.starts_with("POST /api/internal/handoff HTTP/1.1\r\n"));
+        assert!(req.contains("Host: 127.0.0.1:47890\r\n"));
+        assert!(req.contains("x-litelink-local-secret: abcd\r\n"));
+        assert!(req.contains("Content-Length: 0\r\n"));
+        assert!(!req.to_ascii_lowercase().contains("origin:"));
+        assert!(!req.to_ascii_lowercase().contains("sec-fetch-site:"));
+    }
+
+    #[test]
+    fn parses_show_mode_json() {
+        let raw = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"mode\":\"headless\"}";
+        assert_eq!(parse_show_response_mode(raw).as_deref(), Some("headless"));
+    }
 }

@@ -31,6 +31,11 @@ object GitHubUpdater {
 
     suspend fun checkLatest(currentVersion: String = BuildConfig.VERSION_NAME): AndroidUpdateState =
         withContext(Dispatchers.IO) {
+            if (BuildConfig.BUILD_TYPE == "beta") {
+                return@withContext AndroidUpdateState.Error(
+                    "In-app updates are disabled on Beta builds (stable Release APKs use a different package ID and cannot upgrade Beta in place)."
+                )
+            }
             runCatching {
                 val req = Request.Builder()
                     .url(LATEST_API)

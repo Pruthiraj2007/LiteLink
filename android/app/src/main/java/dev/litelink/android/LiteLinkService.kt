@@ -19,6 +19,8 @@ import dev.litelink.android.core.BatteryStyle
 import dev.litelink.android.core.PcBatteryRenderer
 import android.media.AudioManager
 import android.media.RingtoneManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
@@ -31,8 +33,8 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.MediaStore
-import android.provider.Settings
 import android.view.KeyEvent
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +60,9 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -108,6 +113,18 @@ data class MirroredNotifItem(
     val timestampMs: Long = System.currentTimeMillis()
 )
 
+data class TransferHandle(
+    val transferId: String,
+    val originalName: String,
+    @Volatile var savedName: String? = null,
+    @Volatile var remoteFileId: String? = null,
+    val direction: String, // "Uploading" | "Downloading"
+    val cancelled: AtomicBoolean = AtomicBoolean(false),
+    val callRef: AtomicReference<okhttp3.Call?> = AtomicReference(null),
+    @Volatile var progress: TransferProgress,
+    val startedAtNanos: Long = System.nanoTime()
+)
+
 class LiteLinkService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -118,13 +135,19 @@ class LiteLinkService : Service() {
         .build()
     private val wsRef = AtomicReference<WebSocket?>(null)
     private var wifiLock: WifiManager.WifiLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var discoveryListenJob: Job? = null
+    private var discoveryBroadcastJob: Job? = null
     private var pairingJob: Job? = null
 
     @Volatile
-    private var reconnectDelayMs = 2000L
+    private var lastNetworkHandle: Long = -1L
 
     @Volatile
-    private var lastSyncedClipboard: String? = null
+    private var isShuttingDown: Boolean = false
+
+    @Volatile
+    private var reconnectDelayMs = 2000L
 
     @Volatile
     private var savedMusicVolume: Int = -1
@@ -138,9 +161,9 @@ class LiteLinkService : Service() {
     companion object {
         private const val CHANNEL_ID = "litelink_sync"
         private const val MEDIA_CHANNEL_ID = "litelink_pc_media"
-        private const val GROUP_KEY = "litelink_control_hub"
         private const val NOTIF_ID = 1001
-        private const val MEDIA_NOTIF_ID = 1002
+        const val MEDIA_NOTIF_ID = 1002
+        const val MAX_CLIPBOARD_BYTES = 512 * 1024
 
         const val ACTION_PUSH_CLIPBOARD = "dev.litelink.android.action.PUSH_CLIPBOARD"
         const val ACTION_RING_PC = "dev.litelink.android.action.RING_PC"
@@ -180,13 +203,103 @@ class LiteLinkService : Service() {
         private val _recentEvents = MutableStateFlow<List<String>>(emptyList())
         val recentEvents: StateFlow<List<String>> = _recentEvents
 
-        private val activeHttpCall = AtomicReference<okhttp3.Call?>(null)
-        private val transferCancelled = AtomicBoolean(false)
+        private val activeTransfers = ConcurrentHashMap<String, TransferHandle>()
+
+        @Volatile
+        private var lastSyncedClipboard: String? = null
+
+        @Volatile
+        private var lastSyncedClipboardHash: String? = null
+
+        private fun newTransferId(): String = "tx-" + UUID.randomUUID().toString()
+
+        private fun urlHost(host: String): String = if (host.contains(':')) "[$host]" else host
+
+        private fun sha256Hex(text: String): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        private fun rememberSyncedClipboard(text: String) {
+            lastSyncedClipboard = text
+            lastSyncedClipboardHash = runCatching { sha256Hex(text) }.getOrNull()
+        }
+
+        private fun isSameAsLastSyncedClipboard(text: String): Boolean {
+            if (text == lastSyncedClipboard) return true
+            val prevHash = lastSyncedClipboardHash ?: return false
+            return runCatching { sha256Hex(text) == prevHash }.getOrDefault(false)
+        }
+
+        internal fun sanitizeFileName(raw: String): String {
+            val stripped = raw
+                .replace(Regex("[\\u0000-\\u001F\\u007F]"), "")
+                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                .replace("..", "_")
+                .trim { it <= ' ' || it == '.' }
+            if (stripped.isBlank()) return "download"
+            if (stripped.length <= 180) return stripped
+            val dot = stripped.lastIndexOf('.')
+            if (dot > 0 && stripped.length - dot <= 16) {
+                val ext = stripped.substring(dot)
+                val stem = stripped.substring(0, 180 - ext.length).trimEnd { it <= ' ' || it == '.' }
+                return if (stem.isNotBlank()) stem + ext else stripped.take(180)
+            }
+            return stripped.take(180).trimEnd { it <= ' ' || it == '.' }.ifBlank { "download" }
+        }
+
+        private fun refreshActiveTransferFlow() {
+            val primary = activeTransfers.values.maxByOrNull { it.startedAtNanos }?.progress
+            _activeTransfer.value = primary
+            activeInstance?.onTransferUpdated(primary)
+        }
+
+        private fun registerTransfer(handle: TransferHandle) {
+            activeTransfers[handle.transferId] = handle
+            refreshActiveTransferFlow()
+        }
+
+        private fun updateTransferProgress(transferId: String, progress: TransferProgress) {
+            activeTransfers[transferId]?.let { handle ->
+                handle.progress = progress
+                refreshActiveTransferFlow()
+            }
+        }
+
+        private fun unregisterTransfer(transferId: String) {
+            activeTransfers.remove(transferId)
+            refreshActiveTransferFlow()
+        }
+
+        private fun cancelHandle(handle: TransferHandle, notifyPeer: Boolean, reason: String) {
+            val firstCancel = handle.cancelled.compareAndSet(false, true)
+            handle.callRef.getAndSet(null)?.cancel()
+            activeTransfers.remove(handle.transferId, handle)
+            if (firstCancel && notifyPeer) {
+                val nameForPeer = handle.savedName?.takeIf { it.isNotBlank() } ?: handle.originalName
+                activeInstance?.sendJson(JSONObject().apply {
+                    put("type", "cancel_transfer")
+                    put("transfer_id", handle.transferId)
+                    put("file_name", nameForPeer)
+                })
+            }
+            if (firstCancel) {
+                logEvent("$reason: ${handle.savedName ?: handle.originalName}")
+            }
+        }
 
         fun cancelTransferStatic() {
-            transferCancelled.set(true)
-            activeHttpCall.getAndSet(null)?.cancel()
-            setTransfer(null)
+            val snapshot = activeTransfers.values.toList()
+            for (handle in snapshot) {
+                cancelHandle(handle, notifyPeer = false, reason = "Cancelled transfer")
+            }
+            refreshActiveTransferFlow()
+        }
+
+        fun cancelStaleMediaNotification(ctx: Context) {
+            runCatching {
+                ctx.getSystemService(NotificationManager::class.java)?.cancel(MEDIA_NOTIF_ID)
+            }
         }
 
         private val _activeTransfer = MutableStateFlow<TransferProgress?>(null)
@@ -228,6 +341,14 @@ class LiteLinkService : Service() {
             _mirroredNotifs.value = (listOf(item) + existing).take(25)
         }
 
+        fun removeNotifItem(id: String) {
+            if (id.isBlank()) return
+            val next = _mirroredNotifs.value.filterNot { it.id == id }
+            if (next.size != _mirroredNotifs.value.size) {
+                _mirroredNotifs.value = next
+            }
+        }
+
         fun clearClipboardHistory() {
             _clipboardHistory.value = emptyList()
         }
@@ -259,19 +380,33 @@ class LiteLinkService : Service() {
         @Volatile
         var activeInstance: LiteLinkService? = null
 
-        fun start(ctx: Context) {
-            runCatching {
+        fun start(ctx: Context): Boolean {
+            return try {
                 val intent = Intent(ctx, LiteLinkService::class.java)
                 ctx.startForegroundService(intent)
-            }.onFailure { err ->
-                logEvent("Background sync start deferred: ${err.javaClass.simpleName}")
+                true
+            } catch (e: IllegalStateException) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    e is ForegroundServiceStartNotAllowedException
+                ) {
+                    logEvent("Background sync paused — open LiteLink to reconnect")
+                } else {
+                    logEvent("Background sync start deferred: ${e.javaClass.simpleName}")
+                }
+                false
+            } catch (e: SecurityException) {
+                logEvent("Background sync blocked by system policy")
+                false
+            } catch (e: Throwable) {
+                logEvent("Background sync start error: ${e.javaClass.simpleName}")
+                false
             }
         }
 
         fun hasNotificationAccess(ctx: Context): Boolean {
-            val enabled = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners")
-                ?: return false
-            return enabled.contains(ctx.packageName)
+            return runCatching {
+                NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
+            }.getOrDefault(false)
         }
 
         fun logEvent(msg: String) {
@@ -283,23 +418,27 @@ class LiteLinkService : Service() {
         fun streamingFileBody(
             ctx: Context,
             uri: Uri,
-            fileName: String
+            fileName: String,
+            transferId: String? = null
         ): RequestBody {
             val totalSize = runCatching {
                 ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
             }.getOrNull()?.takeIf { it >= 0L } ?: -1L
+            val handle = transferId?.let { activeTransfers[it] }
 
             return object : RequestBody() {
                 override fun contentType() = "application/octet-stream".toMediaType()
                 override fun contentLength() = totalSize
+                override fun isOneShot(): Boolean = true
                 override fun writeTo(sink: BufferedSink) {
                     val buf = ByteArray(64 * 1024)
                     var sent = 0L
                     var lastReport = 0L
-                    setTransfer(TransferProgress(fileName, "Uploading", 0L, totalSize))
+                    val initial = TransferProgress(fileName, "Uploading", 0L, totalSize)
+                    if (transferId != null) updateTransferProgress(transferId, initial) else setTransfer(initial)
                     ctx.contentResolver.openInputStream(uri)?.use { input ->
                         while (true) {
-                            if (transferCancelled.get()) {
+                            if (handle?.cancelled?.get() == true) {
                                 throw java.io.IOException("Transfer cancelled")
                             }
                             val n = input.read(buf)
@@ -308,7 +447,8 @@ class LiteLinkService : Service() {
                             sent += n
                             val now = System.currentTimeMillis()
                             if (now - lastReport > 120 || (totalSize > 0 && sent >= totalSize)) {
-                                setTransfer(TransferProgress(fileName, "Uploading", sent, totalSize))
+                                val next = TransferProgress(fileName, "Uploading", sent, totalSize)
+                                if (transferId != null) updateTransferProgress(transferId, next) else setTransfer(next)
                                 lastReport = now
                             }
                         }
@@ -324,33 +464,55 @@ class LiteLinkService : Service() {
             uri: Uri,
             fileName: String
         ): Result<Unit> = withContext(Dispatchers.IO) {
-            transferCancelled.set(false)
+            val transferId = newTransferId()
+            val handle = TransferHandle(
+                transferId = transferId,
+                originalName = fileName,
+                direction = "Uploading",
+                progress = TransferProgress(fileName, "Uploading", 0L, -1L)
+            )
+            registerTransfer(handle)
             try {
                 val encoded = URLEncoder.encode(fileName, "UTF-8")
-                val body = streamingFileBody(ctx, uri, fileName)
+                val body = streamingFileBody(ctx, uri, fileName, transferId)
                 val req = Request.Builder()
-                    .url("http://${pc.ip}:${pc.port}/api/upload?name=$encoded")
+                    .url("http://${urlHost(pc.ip)}:${pc.port}/api/upload?name=$encoded")
                     .header("X-LiteLink-Token", pc.token)
+                    .header("X-Transfer-Id", transferId)
                     .put(body)
                     .build()
                 val call = uploadHttp.newCall(req)
-                activeHttpCall.set(call)
+                handle.callRef.set(call)
+                if (handle.cancelled.get()) {
+                    call.cancel()
+                    return@withContext Result.failure(IllegalStateException("Transfer cancelled"))
+                }
                 call.execute().use { resp ->
-                    if (transferCancelled.get() || resp.code == 409) {
-                        logEvent("Upload cancelled: $fileName")
+                    val respText = resp.body?.string().orEmpty()
+                    val respJson = runCatching { JSONObject(respText) }.getOrNull()
+                    respJson?.optString("saved_name")?.trim()?.ifBlank { null }?.let {
+                        handle.savedName = it
+                    }
+                    respJson?.optString("transfer_id")?.trim()?.ifBlank { null }?.let { serverTid ->
+                        if (serverTid != handle.transferId) {
+                            handle.remoteFileId = serverTid
+                        }
+                    }
+                    if (handle.cancelled.get() || resp.code == 409) {
+                        logEvent("Upload cancelled: ${handle.savedName ?: fileName}")
                         Result.failure(IllegalStateException("Transfer cancelled"))
                     } else if (!resp.isSuccessful) {
                         val err = "Upload failed (HTTP ${resp.code}): $fileName"
                         logEvent(err)
                         Result.failure(IllegalStateException(err))
                     } else {
-                        logEvent("Sent file: $fileName")
+                        logEvent("Sent file: ${handle.savedName ?: fileName}")
                         Result.success(Unit)
                     }
                 }
             } catch (t: Throwable) {
-                if (transferCancelled.get()) {
-                    logEvent("Upload cancelled: $fileName")
+                if (handle.cancelled.get()) {
+                    logEvent("Upload cancelled: ${handle.savedName ?: fileName}")
                     Result.failure(IllegalStateException("Transfer cancelled"))
                 } else {
                     val err = "Upload failed: ${t.message ?: fileName}"
@@ -358,17 +520,27 @@ class LiteLinkService : Service() {
                     Result.failure(t)
                 }
             } finally {
-                activeHttpCall.set(null)
-                setTransfer(null)
+                handle.callRef.set(null)
+                unregisterTransfer(transferId)
             }
         }
 
-        /** Sends plain text to the PC clipboard endpoint (used by ShareReceiverActivity for EXTRA_TEXT). */
+        /** Sends plain text to the PC clipboard endpoint (used by ShareReceiverActivity and NotificationActionActivity). */
         suspend fun uploadTextToPc(pc: PairedPc, text: String): Result<Unit> = withContext(Dispatchers.IO) {
+            if (text.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("Clipboard is empty"))
+            }
+            if (text.toByteArray(Charsets.UTF_8).size > MAX_CLIPBOARD_BYTES) {
+                logEvent("Clipboard text too large (max 512 KB)")
+                return@withContext Result.failure(IllegalArgumentException("Clipboard exceeds 512 KB limit"))
+            }
+            val prevText = lastSyncedClipboard
+            val prevHash = lastSyncedClipboardHash
+            rememberSyncedClipboard(text)
             runCatching {
                 val payload = JSONObject().apply { put("text", text) }.toString()
                 val req = Request.Builder()
-                    .url("http://${pc.ip}:${pc.port}/api/clipboard")
+                    .url("http://${urlHost(pc.ip)}:${pc.port}/api/clipboard")
                     .header("X-LiteLink-Token", pc.token)
                     .post(payload.toRequestBody("application/json".toMediaType()))
                     .build()
@@ -380,6 +552,8 @@ class LiteLinkService : Service() {
                 recordClipboardItem(text, "Phone")
                 logEvent("Shared text (${text.take(28)}${if (text.length > 28) "…" else ""})")
             }.onFailure { err ->
+                lastSyncedClipboard = prevText
+                lastSyncedClipboardHash = prevHash
                 logEvent("Failed to share text: ${err.message ?: "unknown"}")
             }
         }
@@ -387,6 +561,7 @@ class LiteLinkService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isShuttingDown = false
         activeInstance = this
         _pairedPc.value = Prefs.loadPairedPc(this)
         _pairedPcInitialized.value = true
@@ -395,17 +570,64 @@ class LiteLinkService : Service() {
             stopSelf()
             return
         }
-        acquireWifiLock()
-
-        scope.launch { DiscoveryClient.listenLoop(applicationContext) }
-        scope.launch { DiscoveryClient.broadcastLoop(applicationContext) }
+        registerNetworkCallback()
+        ensureDiscoveryLoops()
         scope.launch { connectLoop() }
         scope.launch { telemetryLoop() }
     }
 
+    private fun ensureDiscoveryLoops() {
+        if (isShuttingDown) return
+        if (discoveryListenJob?.isActive != true) {
+            discoveryListenJob = scope.launch { DiscoveryClient.listenLoop(applicationContext) }
+        }
+        if (discoveryBroadcastJob?.isActive != true) {
+            discoveryBroadcastJob = scope.launch { DiscoveryClient.broadcastLoop(applicationContext) }
+        }
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = applicationContext.getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val changed = lastNetworkHandle != -1L && lastNetworkHandle != network.networkHandle
+                lastNetworkHandle = network.networkHandle
+                if (isShuttingDown) return
+                val pc = Prefs.loadPairedPc(this@LiteLinkService) ?: return
+                if (changed || !_connected.value) {
+                    reconnectDelayMs = 2000L
+                    _pairedPc.value = pc
+                    reconnectNow()
+                }
+            }
+
+            override fun onLost(network: Network) {
+                if (network.networkHandle == lastNetworkHandle) {
+                    lastNetworkHandle = -1L
+                    if (!_connected.value) {
+                        updateWifiLock()
+                    }
+                }
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        val cm = applicationContext.getSystemService(ConnectivityManager::class.java) ?: return
+        runCatching { cm.unregisterNetworkCallback(cb) }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        isShuttingDown = false
         _pairedPc.value = Prefs.loadPairedPc(this)
         _pairedPcInitialized.value = true
+        ensureDiscoveryLoops()
         when (intent?.action) {
             ACTION_RING_PC -> {
                 ringPc()
@@ -429,6 +651,8 @@ class LiteLinkService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (!Prefs.keepRunningInBackground(this)) {
+            isShuttingDown = true
+            cancelAllActiveTransfers(notifyPeer = false)
             closeWebSocket("App closed")
             releaseWifiLock()
             cancelMediaNotification()
@@ -438,18 +662,28 @@ class LiteLinkService : Service() {
         super.onTaskRemoved(rootIntent)
     }
 
-    /** Android 15 (API 35) dataSync foreground service timeout handler. */
+    /** Android 15/16 (API 35+) dataSync foreground service timeout handler. */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        logEvent("Background sync paused by Android 15 timeout")
+        isShuttingDown = true
+        logEvent("Background sync paused (Android limit)")
+        cancelAllActiveTransfers(notifyPeer = false)
         closeWebSocket("FGS timeout")
+        releaseWifiLock()
+        cancelMediaNotification()
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
-        stopSelf()
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildPausedNotification())
+        }
+        stopSelf(startId)
     }
 
     override fun onDestroy() {
+        isShuttingDown = true
         activeInstance = null
         pairingJob?.cancel()
+        unregisterNetworkCallback()
         _connected.value = false
+        cancelAllActiveTransfers(notifyPeer = false)
         closeWebSocket("Service stopped")
         releaseWifiLock()
         cancelMediaNotification()
@@ -487,6 +721,18 @@ class LiteLinkService : Service() {
         }
     }
 
+    private fun updateWifiLock() {
+        if (isShuttingDown) {
+            releaseWifiLock()
+            return
+        }
+        if (_connected.value || activeTransfers.isNotEmpty()) {
+            acquireWifiLock()
+        } else {
+            releaseWifiLock()
+        }
+    }
+
     private fun acquireWifiLock() {
         runCatching {
             if (wifiLock?.isHeld == true) return
@@ -516,6 +762,7 @@ class LiteLinkService : Service() {
     }
 
     fun disconnect() {
+        cancelAllActiveTransfers(notifyPeer = false)
         closeWebSocket("Unpaired")
         _connected.value = false
         _pcBattery.value = null
@@ -524,6 +771,8 @@ class LiteLinkService : Service() {
         _pairedPcInitialized.value = true
         _lastError.value = null
         cancelPairing()
+        releaseWifiLock()
+        cancelMediaNotification()
         updateStatus("Unpaired — ready to connect")
         logEvent("Disconnected from PC")
     }
@@ -556,23 +805,56 @@ class LiteLinkService : Service() {
         logEvent("Ringing PC…")
     }
 
+    private fun cancelAllActiveTransfers(notifyPeer: Boolean): Boolean {
+        val snapshot = activeTransfers.values.toList()
+        if (snapshot.isEmpty()) return false
+        val reason = if (notifyPeer) "Cancelled transfer" else "Transfer cancelled"
+        for (handle in snapshot) {
+            cancelHandle(handle, notifyPeer = notifyPeer, reason = reason)
+        }
+        refreshActiveTransferFlow()
+        return true
+    }
+
+    fun cancelTransferById(transferId: String, notifyPeer: Boolean = true): Boolean {
+        val handle = activeTransfers[transferId] ?: return false
+        val reason = if (notifyPeer) "Cancelled transfer" else "Transfer cancelled by PC"
+        cancelHandle(handle, notifyPeer = notifyPeer, reason = reason)
+        refreshActiveTransferFlow()
+        if (!isShuttingDown) refreshNotifications()
+        return true
+    }
+
+    fun cancelTransferFromPeer(transferId: String?, fileName: String?): Boolean {
+        val tid = transferId?.trim().orEmpty()
+        val fname = fileName?.trim().orEmpty()
+        // Never treat missing/empty transfer_id and file_name as wildcard cancel.
+        if (tid.isEmpty() && fname.isEmpty()) {
+            logEvent("Ignored empty cancel_transfer message")
+            return false
+        }
+        val matches = if (tid.isNotEmpty()) {
+            activeTransfers.values.filter {
+                it.transferId == tid || (it.remoteFileId != null && it.remoteFileId == tid)
+            }
+        } else {
+            activeTransfers.values.filter {
+                it.originalName == fname || (it.savedName != null && it.savedName == fname)
+            }
+        }
+        if (matches.isEmpty()) return false
+        for (handle in matches) {
+            cancelHandle(handle, notifyPeer = false, reason = "Transfer cancelled by PC")
+        }
+        refreshActiveTransferFlow()
+        if (!isShuttingDown) refreshNotifications()
+        return true
+    }
+
     fun cancelActiveTransfer(notifyPeer: Boolean = true): Boolean {
-        val current = _activeTransfer.value
-        val wasRunning = current != null || activeHttpCall.get() != null
-        transferCancelled.set(true)
-        activeHttpCall.getAndSet(null)?.cancel()
-        setTransfer(null)
-        if (notifyPeer && current != null) {
-            sendJson(JSONObject().apply {
-                put("type", "cancel_transfer")
-                put("file_name", current.fileName)
-            })
-        }
-        if (current != null) {
-            logEvent(if (notifyPeer) "Cancelled transfer: ${current.fileName}" else "Transfer cancelled by PC: ${current.fileName}")
-        }
-        refreshNotifications()
-        return wasRunning
+        val cancelledAny = cancelAllActiveTransfers(notifyPeer = notifyPeer)
+        if (!isShuttingDown) refreshNotifications()
+        return cancelledAny
     }
 
     fun sendPcMediaCommand(action: String) {
@@ -627,19 +909,20 @@ class LiteLinkService : Service() {
         onApproved: (PairedPc) -> Unit = {},
         onError: (String) -> Unit = {}
     ) {
-        val cleanIp = ip.trim()
-        val cleanPin = pin.filter { it.isDigit() }
-        if (cleanIp.isBlank()) {
-            onError("Enter your PC's IP address (or tap a PC in Nearby list first).")
+        val parsed = DiscoveryClient.parseHostAndPort(ip, port)
+        if (parsed == null) {
+            onError("Enter a valid PC IP address and port (1–65535).")
             return
         }
+        val (cleanIp, targetPort) = parsed
+        val cleanPin = pin.filter { it.isDigit() }
         if (cleanPin.length != 6) {
             onError("Enter the 6-digit PIN shown on your PC.")
             return
         }
         if (_isPairing.value) return
         _isPairing.value = true
-        _pairMessage.value = "Verifying PIN with $cleanIp:$port…"
+        _pairMessage.value = "Verifying PIN with $cleanIp:$targetPort…"
 
         pairingJob?.cancel()
         pairingJob = scope.launch {
@@ -653,7 +936,7 @@ class LiteLinkService : Service() {
                 }.toString()
 
                 val req = Request.Builder()
-                    .url("http://$cleanIp:$port/api/pair/pin")
+                    .url("http://${urlHost(cleanIp)}:$targetPort/api/pair/pin")
                     .post(payload.toRequestBody("application/json".toMediaType()))
                     .build()
 
@@ -675,7 +958,7 @@ class LiteLinkService : Service() {
                         deviceId = json.optString("pc_device_id"),
                         name = json.optString("pc_name", "LiteLink PC"),
                         ip = cleanIp,
-                        port = port,
+                        port = targetPort,
                         token = token
                     )
                     Prefs.savePairedPc(this@LiteLinkService, newPaired)
@@ -684,7 +967,7 @@ class LiteLinkService : Service() {
                     withContext(Dispatchers.Main) { onApproved(newPaired) }
                 }
             } catch (t: Throwable) {
-                val msg = "Could not reach $cleanIp:$port (${t.javaClass.simpleName}: ${t.message ?: "check Wi-Fi & Firewall"})"
+                val msg = "Could not reach $cleanIp:$targetPort (${t.javaClass.simpleName}: ${t.message ?: "check Wi-Fi & Firewall"})"
                 withContext(Dispatchers.Main) { onError(msg) }
             } finally {
                 _pairMessage.value = ""
@@ -693,22 +976,71 @@ class LiteLinkService : Service() {
         }
     }
 
+    suspend fun pushClipboardTextResult(text: String, auto: Boolean = false): Result<Unit> {
+        if (text.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Clipboard is empty"))
+        }
+        if (text.toByteArray(Charsets.UTF_8).size > MAX_CLIPBOARD_BYTES) {
+            logEvent("Clipboard text too large (max 512 KB)")
+            return Result.failure(IllegalArgumentException("Clipboard exceeds 512 KB limit"))
+        }
+        if (auto && isSameAsLastSyncedClipboard(text)) {
+            return Result.success(Unit)
+        }
+        val pc = Prefs.loadPairedPc(this)
+            ?: return Result.failure(IllegalStateException("Pair a PC first"))
+        val prevText = lastSyncedClipboard
+        val prevHash = lastSyncedClipboardHash
+        rememberSyncedClipboard(text)
+        val sentWs = if (_connected.value) {
+            sendJson(JSONObject().apply {
+                put("type", "clipboard_set")
+                put("text", text)
+            })
+        } else {
+            false
+        }
+        if (sentWs) {
+            recordClipboardItem(text, "Phone")
+            logEvent("Sent clipboard (${text.take(28)}${if (text.length > 28) "…" else ""})")
+            refreshNotifications()
+            return Result.success(Unit)
+        }
+        lastSyncedClipboard = prevText
+        lastSyncedClipboardHash = prevHash
+        val res = uploadTextToPc(pc, text)
+        refreshNotifications()
+        return res
+    }
+
     fun pushClipboardNow(auto: Boolean = false): Boolean {
         val cm = getSystemService(ClipboardManager::class.java) ?: return false
         val text = runCatching {
             cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
         }.getOrNull() ?: return false
         if (text.isEmpty()) return false
-        if (auto && text == lastSyncedClipboard) return false
+        if (text.toByteArray(Charsets.UTF_8).size > MAX_CLIPBOARD_BYTES) {
+            logEvent("Clipboard text too large (max 512 KB)")
+            return false
+        }
+        if (auto && isSameAsLastSyncedClipboard(text)) return false
 
         val pc = Prefs.loadPairedPc(this) ?: return false
-        lastSyncedClipboard = text
+        val prevText = lastSyncedClipboard
+        val prevHash = lastSyncedClipboardHash
+        rememberSyncedClipboard(text)
 
-        val sentWs = sendJson(JSONObject().apply {
-            put("type", "clipboard_set")
-            put("text", text)
-        })
+        val sentWs = if (_connected.value) {
+            sendJson(JSONObject().apply {
+                put("type", "clipboard_set")
+                put("text", text)
+            })
+        } else {
+            false
+        }
         if (!sentWs) {
+            lastSyncedClipboard = prevText
+            lastSyncedClipboardHash = prevHash
             scope.launch { uploadTextToPc(pc, text) }
         } else {
             recordClipboardItem(text, "Phone")
@@ -739,10 +1071,15 @@ class LiteLinkService : Service() {
                     put("platform", "android")
                 }.toString()
 
-                val req = Request.Builder()
-                    .url("http://${pc.ip}:${pc.port}/api/pair/request")
-                    .post(payload.toRequestBody("application/json".toMediaType()))
-                    .build()
+                val req = runCatching {
+                    Request.Builder()
+                        .url("http://${urlHost(pc.ip)}:${pc.port}/api/pair/request")
+                        .post(payload.toRequestBody("application/json".toMediaType()))
+                        .build()
+                }.getOrElse {
+                    withContext(Dispatchers.Main) { onError("Invalid address: ${pc.ip}:${pc.port}") }
+                    return@launch
+                }
 
                 val initResp = runCatching {
                     http.newCall(req).execute().use { r ->
@@ -781,7 +1118,7 @@ class LiteLinkService : Service() {
                 repeat(90) {
                     delay(1000)
                     val pollReq = Request.Builder()
-                        .url("http://${pc.ip}:${pc.port}/api/pair/status/$reqId")
+                        .url("http://${urlHost(pc.ip)}:${pc.port}/api/pair/status/${Uri.encode(reqId)}")
                         .build()
                     val statusResult = runCatching {
                         http.newCall(pollReq).execute().use { r ->
@@ -859,10 +1196,19 @@ class LiteLinkService : Service() {
     fun enqueueShareText(text: String) {
         val pc = Prefs.loadPairedPc(this) ?: return
         scope.launch {
-            val sentWs = sendJson(JSONObject().apply {
-                put("type", "clipboard_set")
-                put("text", text)
-            })
+            if (text.toByteArray(Charsets.UTF_8).size > MAX_CLIPBOARD_BYTES) {
+                logEvent("Shared text too large (max 512 KB)")
+                return@launch
+            }
+            rememberSyncedClipboard(text)
+            val sentWs = if (_connected.value) {
+                sendJson(JSONObject().apply {
+                    put("type", "clipboard_set")
+                    put("text", text)
+                })
+            } else {
+                false
+            }
             if (sentWs) {
                 recordClipboardItem(text, "Phone")
                 logEvent("Shared text (${text.take(28)}${if (text.length > 28) "…" else ""})")
@@ -900,9 +1246,15 @@ class LiteLinkService : Service() {
         _pairedPc.value = pc
 
         val encodedToken = URLEncoder.encode(pc.token, "UTF-8")
-        val req = Request.Builder()
-            .url("ws://${pc.ip}:${pc.port}/ws?token=$encodedToken")
-            .build()
+        val req = runCatching {
+            Request.Builder()
+                .url("ws://${urlHost(pc.ip)}:${pc.port}/ws?token=$encodedToken")
+                .build()
+        }.getOrElse {
+            _connected.value = false
+            _lastError.value = "Invalid saved PC address (${pc.ip}:${pc.port}). Please pair again."
+            return
+        }
 
         var createdWs: WebSocket? = null
         val listener = object : WebSocketListener() {
@@ -911,6 +1263,7 @@ class LiteLinkService : Service() {
                 reconnectDelayMs = 2000L
                 _connected.value = true
                 _lastError.value = null
+                updateWifiLock()
                 updateStatus("Synced with ${pc.displayName}")
                 logEvent("Connected to ${pc.displayName}")
                 sendDeviceInfoNow()
@@ -925,21 +1278,16 @@ class LiteLinkService : Service() {
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (!wsRef.compareAndSet(webSocket, null)) return
                 _connected.value = false
+                updateWifiLock()
                 updateStatus("Reconnecting to ${pc.displayName}…")
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (!wsRef.compareAndSet(webSocket, null)) return
                 _connected.value = false
+                updateWifiLock()
                 if (response?.code == 401) {
-                    Prefs.clearPairedPc(this@LiteLinkService)
-                    _pairedPc.value = null
-                    _pairedPcInitialized.value = true
-                    _pcBattery.value = null
-                    _pcMedia.value = PcMediaInfo()
-                    _lastError.value = "Pairing was revoked on PC. Please pair again."
-                    updateStatus("Unpaired — please pair again")
-                    logEvent("Pairing was revoked on PC")
+                    verifyUnauthorizedAndMaybeClear(pc)
                 } else {
                     _lastError.value = "Cannot reach ${pc.ip}:${pc.port} — check same Wi-Fi & Private network"
                     updateStatus("Reconnecting to ${pc.displayName}…")
@@ -951,9 +1299,72 @@ class LiteLinkService : Service() {
         prev?.cancel()
     }
 
+    /** Probes /api/info before wiping pairing on HTTP 401 (protects against DHCP IP swap). */
+    private fun verifyUnauthorizedAndMaybeClear(pc: PairedPc) {
+        scope.launch {
+            val probeDeviceId = runCatching {
+                val req = Request.Builder()
+                    .url("http://${urlHost(pc.ip)}:${pc.port}/api/info")
+                    .get()
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val json = JSONObject(resp.body?.string().orEmpty())
+                    if (json.optString("service").lowercase() != "litelink") return@use null
+                    json.optString("device_id").trim()
+                }
+            }.getOrNull()
+
+            val latest = Prefs.loadPairedPc(this@LiteLinkService)
+            if (latest == null || latest.token != pc.token) return@launch
+
+            when {
+                probeDeviceId == null -> {
+                    _lastError.value = "Could not verify pairing with ${pc.displayName} — retrying"
+                    updateStatus("Reconnecting to ${pc.displayName}…")
+                    logEvent("HTTP 401 at ${pc.ip}:${pc.port} — /api/info unreachable; keeping pairing")
+                }
+                pc.deviceId.isNotBlank() && probeDeviceId != pc.deviceId -> {
+                    _lastError.value = "Different PC answered at ${pc.ip}:${pc.port}. Waiting for ${pc.displayName}…"
+                    updateStatus("Searching for ${pc.displayName}…")
+                    logEvent("HTTP 401 from different PC ID at ${pc.ip}:${pc.port} — keeping pairing")
+                }
+                else -> {
+                    Prefs.clearPairedPc(this@LiteLinkService)
+                    cancelAllActiveTransfers(notifyPeer = false)
+                    _pairedPc.value = null
+                    _pairedPcInitialized.value = true
+                    _pcBattery.value = null
+                    _pcMedia.value = PcMediaInfo()
+                    _lastError.value = "Pairing was revoked on PC. Please pair again."
+                    updateWifiLock()
+                    updateStatus("Unpaired — please pair again")
+                    logEvent("Pairing was revoked on PC")
+                }
+            }
+        }
+    }
+
     private fun handleServerMessage(pc: PairedPc, raw: String) {
         val msg = runCatching { JSONObject(raw) }.getOrNull() ?: return
         when (msg.optString("type")) {
+            "hello" -> {
+                val serverDeviceId = msg.optString("device_id").trim()
+                val serverDeviceName = msg.optString("device_name").trim()
+                val current = Prefs.loadPairedPc(this)
+                if (current != null &&
+                    ((current.deviceId.isBlank() && serverDeviceId.isNotBlank()) ||
+                        (serverDeviceName.isNotBlank() && current.name != serverDeviceName))
+                ) {
+                    val updated = current.copy(
+                        deviceId = current.deviceId.ifBlank { serverDeviceId },
+                        name = serverDeviceName.ifBlank { current.name }
+                    )
+                    Prefs.savePairedPc(this, updated)
+                    _pairedPc.value = updated
+                    refreshNotifications()
+                }
+            }
             "pc_telemetry" -> {
                 val pct = if (msg.isNull("battery_percent")) null else msg.optInt("battery_percent")
                 _pcBattery.value = PcBatteryInfo(
@@ -975,10 +1386,10 @@ class LiteLinkService : Service() {
             "clipboard_update" -> {
                 if (msg.optString("source") != Prefs.deviceName(this)) {
                     val text = msg.optString("text")
-                    if (text.isEmpty() || text == lastSyncedClipboard) {
+                    if (text.isEmpty() || isSameAsLastSyncedClipboard(text)) {
                         return
                     }
-                    lastSyncedClipboard = text
+                    rememberSyncedClipboard(text)
                     mainHandler.post {
                         runCatching {
                             val cm = getSystemService(ClipboardManager::class.java) ?: return@runCatching
@@ -993,20 +1404,44 @@ class LiteLinkService : Service() {
                     refreshNotifications()
                 }
             }
+            "shared_files_snapshot" -> {
+                val count = msg.optJSONArray("files")?.length() ?: 0
+                if (count > 0) {
+                    logEvent("$count shared file(s) available on PC")
+                }
+            }
             "file_offered" -> {
                 val file = msg.optJSONObject("file") ?: return
                 if (file.optBoolean("auto_send", false)) {
-                    val name = file.optString("name")
-                    logEvent("Receiving $name…")
-                    scope.launch { downloadFile(pc, file.optString("id"), name) }
+                    val id = file.optString("id").trim()
+                    val name = file.optString("name").ifBlank { "download" }
+                    if (id.isNotBlank()) {
+                        logEvent("Receiving $name…")
+                        scope.launch { downloadFile(pc, id, name) }
+                    }
+                }
+            }
+            "file_removed" -> {
+                msg.optString("id").trim()
+            }
+            "file_received" -> {
+                val receivedName = msg.optJSONObject("file")?.optString("name")?.trim().orEmpty()
+                if (receivedName.isNotBlank()) {
+                    logEvent("PC received: $receivedName")
                 }
             }
             "cancel_transfer" -> {
-                cancelActiveTransfer(notifyPeer = false)
+                val tid = if (msg.isNull("transfer_id")) null else msg.optString("transfer_id")
+                val fname = if (msg.isNull("file_name")) null else msg.optString("file_name")
+                cancelTransferFromPeer(tid, fname)
             }
             "dismiss_notification" -> {
-                runCatching {
-                    NotificationMirrorService.instance?.cancelNotification(msg.optString("id"))
+                val notifId = msg.optString("id")
+                if (notifId.isNotBlank()) {
+                    removeNotifItem(notifId)
+                    runCatching {
+                        NotificationMirrorService.instance?.cancelNotification(notifId)
+                    }
                 }
             }
             "ring_phone" -> {
@@ -1024,18 +1459,46 @@ class LiteLinkService : Service() {
     }
 
     private fun downloadFile(pc: PairedPc, id: String, name: String) {
-        transferCancelled.set(false)
-        val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "download" }
-        val req = Request.Builder()
-            .url("http://${pc.ip}:${pc.port}/api/files/$id")
-            .header("X-LiteLink-Token", pc.token)
-            .build()
+        val safeName = sanitizeFileName(name)
+        val transferId = newTransferId()
+        val handle = TransferHandle(
+            transferId = transferId,
+            originalName = name,
+            savedName = safeName,
+            remoteFileId = id,
+            direction = "Downloading",
+            progress = TransferProgress(safeName, "Downloading", 0L, -1L)
+        )
+        registerTransfer(handle)
+
+        val encodedId = Uri.encode(id)
+        val req = runCatching {
+            Request.Builder()
+                .url("http://${urlHost(pc.ip)}:${pc.port}/api/files/$encodedId")
+                .header("X-LiteLink-Token", pc.token)
+                .header("X-Transfer-Id", transferId)
+                .build()
+        }.getOrElse {
+            unregisterTransfer(transferId)
+            logEvent("Download failed (invalid URL): $safeName")
+            return
+        }
 
         var mediaUri: Uri? = null
+        var legacyFile: File? = null
         try {
             val call = uploadHttp.newCall(req)
-            activeHttpCall.set(call)
+            handle.callRef.set(call)
+            if (handle.cancelled.get()) {
+                call.cancel()
+                logEvent("Download cancelled: $safeName")
+                return
+            }
             call.execute().use { resp ->
+                if (handle.cancelled.get() || resp.code == 409) {
+                    logEvent("Download cancelled: $safeName")
+                    return
+                }
                 if (!resp.isSuccessful) {
                     logEvent("Download failed (HTTP ${resp.code}): $safeName")
                     return
@@ -1046,7 +1509,7 @@ class LiteLinkService : Service() {
                     return
                 }
 
-                setTransfer(TransferProgress(safeName, "Downloading", 0L, total))
+                updateTransferProgress(transferId, TransferProgress(safeName, "Downloading", 0L, total))
 
                 val outStream = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val values = ContentValues().apply {
@@ -1066,7 +1529,10 @@ class LiteLinkService : Service() {
                         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                         "LiteLink"
                     ).apply { mkdirs() }
-                    FileOutputStream(File(dir, safeName))
+                    val target = File(dir, safeName)
+                    val fos = FileOutputStream(target)
+                    legacyFile = target
+                    fos
                 }
 
                 var received = 0L
@@ -1075,7 +1541,7 @@ class LiteLinkService : Service() {
                     outStream.use { out ->
                         var lastReport = 0L
                         while (true) {
-                            if (transferCancelled.get()) {
+                            if (handle.cancelled.get()) {
                                 throw java.io.IOException("Transfer cancelled")
                             }
                             val n = input.read(buf)
@@ -1084,7 +1550,7 @@ class LiteLinkService : Service() {
                             received += n
                             val now = System.currentTimeMillis()
                             if (now - lastReport > 120 || (total > 0 && received >= total)) {
-                                setTransfer(TransferProgress(safeName, "Downloading", received, total))
+                                updateTransferProgress(transferId, TransferProgress(safeName, "Downloading", received, total))
                                 lastReport = now
                             }
                         }
@@ -1097,6 +1563,8 @@ class LiteLinkService : Service() {
                     }
                     contentResolver.update(mediaUri!!, doneValues, null, null)
                     mediaUri = null // committed successfully
+                } else {
+                    legacyFile = null // committed successfully
                 }
                 logEvent("Saved $safeName to Downloads/LiteLink")
             }
@@ -1104,14 +1572,17 @@ class LiteLinkService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaUri != null) {
                 runCatching { contentResolver.delete(mediaUri!!, null, null) }
             }
-            if (transferCancelled.get()) {
+            if (legacyFile != null) {
+                runCatching { legacyFile?.delete() }
+            }
+            if (handle.cancelled.get()) {
                 logEvent("Download cancelled: $safeName")
             } else {
                 logEvent("Download error: ${t.message ?: safeName}")
             }
         } finally {
-            activeHttpCall.set(null)
-            setTransfer(null)
+            handle.callRef.set(null)
+            unregisterTransfer(transferId)
         }
     }
 
@@ -1298,10 +1769,20 @@ class LiteLinkService : Service() {
                         .getOrDefault(false) || before == 0
                     if (!isMuted) {
                         savedMusicVolume = before
-                        val (after, err) = trySet(0).let { res ->
+                        var (after, err) = trySet(0).let { res ->
                             if (res.first == 0) res else tryAdjust(AudioManager.ADJUST_MUTE)
                         }
-                        if (after > 0) {
+                        var nowMuted = runCatching { am.isStreamMute(AudioManager.STREAM_MUSIC) }
+                            .getOrDefault(false)
+                        if (after > 0 && !nowMuted) {
+                            // Fallback: route through active MediaSession controller if granted Notification Access.
+                            if (NotificationMirrorService.tryControlActiveMedia(this@LiteLinkService, "mute")) {
+                                after = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                nowMuted = runCatching { am.isStreamMute(AudioManager.STREAM_MUSIC) }
+                                    .getOrDefault(false)
+                            }
+                        }
+                        if (after > 0 && !nowMuted) {
                             val reason = err?.javaClass?.simpleName ?: "Android 16 background audio limit"
                             sendAudioFeedback(false, "Mute blocked: $reason")
                         } else {
@@ -1313,14 +1794,19 @@ class LiteLinkService : Service() {
                         } else {
                             (maxVol / 3).coerceAtLeast(1)
                         }
-                        savedMusicVolume = -1
-                        val (after, err) = tryAdjust(AudioManager.ADJUST_UNMUTE).let { res ->
+                        var (after, err) = tryAdjust(AudioManager.ADJUST_UNMUTE).let { res ->
                             if (res.first > 0) res else trySet(restore)
+                        }
+                        if (after == 0) {
+                            if (NotificationMirrorService.tryControlActiveMedia(this@LiteLinkService, "mute")) {
+                                after = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                            }
                         }
                         if (after == 0) {
                             val reason = err?.javaClass?.simpleName ?: "Android 16 background audio limit"
                             sendAudioFeedback(false, "Unmute blocked: $reason")
                         } else {
+                            savedMusicVolume = -1
                             sendAudioFeedback(true, "Phone audio unmuted ($after/$maxVol)")
                         }
                     }
@@ -1411,8 +1897,12 @@ class LiteLinkService : Service() {
         Notification.Action.Builder(Icon.createWithResource(this, iconRes), label, pi).build()
 
     private fun onTransferUpdated(progress: TransferProgress?) {
+        if (isShuttingDown) return
+        updateWifiLock()
         val now = System.currentTimeMillis()
-        if (progress != null && progress.totalBytes > 0 && progress.transferredBytes < progress.totalBytes) {
+        if (progress != null && progress.transferredBytes > 0L &&
+            progress.totalBytes > 0 && progress.transferredBytes < progress.totalBytes
+        ) {
             if (now - lastTransferNotifMs < 400L) return
         }
         lastTransferNotifMs = now
@@ -1420,6 +1910,7 @@ class LiteLinkService : Service() {
     }
 
     fun refreshNotifications() {
+        if (isShuttingDown) return
         runCatching {
             val nm = getSystemService(NotificationManager::class.java)
             nm.notify(NOTIF_ID, buildStatusNotification(lastStatusText))
@@ -1428,9 +1919,26 @@ class LiteLinkService : Service() {
     }
 
     private fun cancelMediaNotification() {
-        runCatching {
-            getSystemService(NotificationManager::class.java).cancel(MEDIA_NOTIF_ID)
-        }
+        cancelStaleMediaNotification(this)
+    }
+
+    private fun buildPausedNotification(): Notification {
+        return Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("Sync paused (Android limit)")
+            .setContentText("Tap to reconnect")
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setOnlyAlertOnce(true)
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent(OPEN_HOME, 100))
+            .addAction(
+                makeAction(
+                    android.R.drawable.stat_notify_sync,
+                    "Reconnect",
+                    openAppIntent(OPEN_HOME, 109)
+                )
+            )
+            .build()
     }
 
     private fun updateMediaNotification(nm: NotificationManager) {
@@ -1454,7 +1962,6 @@ class LiteLinkService : Service() {
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(media.title)
             .setContentText(subtitle)
-            .setGroup(GROUP_KEY)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppIntent(OPEN_HOME, 200))
             .addAction(makeAction(android.R.drawable.ic_media_previous, "Prev", serviceActionIntent(ACTION_MEDIA_PREV, 201)))
@@ -1502,7 +2009,6 @@ class LiteLinkService : Service() {
             .setContentTitle(title)
             .setContentText(compactText)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setGroup(GROUP_KEY)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setContentIntent(openAppIntent(openTarget, 100))
@@ -1526,7 +2032,8 @@ class LiteLinkService : Service() {
                         style = batStyle,
                         percent = pcBat.percent,
                         isCharging = pcBat.isCharging,
-                        isDark = isDark
+                        isDark = isDark,
+                        sizePx = PcBatteryRenderer.resolveNotificationIconSize(this)
                     )?.let { bmp -> builder.setLargeIcon(bmp) }
                 }
             }

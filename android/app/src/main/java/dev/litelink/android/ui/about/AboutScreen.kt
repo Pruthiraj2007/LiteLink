@@ -37,19 +37,22 @@ import dev.litelink.android.ui.common.AiryCard
 fun AboutScreen(
     onBack: () -> Unit,
     onOpenUrl: (String) -> Unit,
-    onReplayWelcome: () -> Unit
+    onReplayWelcome: () -> Unit,
+    showHeader: Boolean = true
 ) {
     val cs = MaterialTheme.colorScheme
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        IconButton(onClick = onBack) {
-            Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = cs.onBackground)
+    if (showHeader) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = cs.onBackground)
+            }
+            Spacer(Modifier.width(4.dp))
+            Text("About LiteLink", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = cs.onBackground)
         }
-        Spacer(Modifier.width(4.dp))
-        Text("About LiteLink", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = cs.onBackground)
     }
 
     AiryCard(cornerRadius = 22.dp) {

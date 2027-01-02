@@ -100,7 +100,7 @@ impl LiteLinkApp {
             for t in active_transfers {
                 squircle_card(pal.bg_card, pal.primary_container, 14.0).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         status_pill(
                             ui,
                             if t.direction == "sending" {
@@ -113,36 +113,39 @@ impl LiteLinkApp {
                         );
                         ui.add(
                             egui::Label::new(
-                                RichText::new(&t.file_name).strong().color(pal.text_primary),
+                                RichText::new(truncate_middle(&t.file_name, 34))
+                                    .strong()
+                                    .color(pal.text_primary),
                             )
                             .truncate(),
                         )
                         .on_hover_text(&t.file_name);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if danger_btn(ui, pal, "Cancel").clicked() {
-                                if let Some(name) = self.state.cancel_transfer(t.id) {
-                                    self.state.broadcast(
-                                        litelink_core::protocol::ServerMessage::CancelTransfer {
-                                            file_name: name,
-                                        },
-                                    );
-                                }
+                        let detail = match t.total_bytes {
+                            Some(total) if total > 0 => format!(
+                                "{} / {}",
+                                format_bytes(t.transferred_bytes),
+                                format_bytes(total)
+                            ),
+                            _ => format_bytes(t.transferred_bytes),
+                        };
+                        ui.label(
+                            RichText::new(detail)
+                                .size(12.0)
+                                .monospace()
+                                .color(pal.text_muted),
+                        );
+                        if danger_btn(ui, pal, "Cancel").clicked() {
+                            if let Some((name, transfer_id)) =
+                                self.state.cancel_transfer_with_meta(t.id)
+                            {
+                                self.state.broadcast(
+                                    litelink_core::protocol::ServerMessage::CancelTransfer {
+                                        file_name: name,
+                                        transfer_id,
+                                    },
+                                );
                             }
-                            let detail = match t.total_bytes {
-                                Some(total) if total > 0 => format!(
-                                    "{} / {}",
-                                    format_bytes(t.transferred_bytes),
-                                    format_bytes(total)
-                                ),
-                                _ => format_bytes(t.transferred_bytes),
-                            };
-                            ui.label(
-                                RichText::new(detail)
-                                    .size(12.0)
-                                    .monospace()
-                                    .color(pal.text_muted),
-                            );
-                        });
+                        }
                     });
                     ui.add_space(SPACE_SM);
                     match t.total_bytes {
@@ -188,45 +191,87 @@ impl LiteLinkApp {
             for (f, path) in offered_with_paths {
                 squircle_card(pal.bg_card, pal.border, 12.0).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        file_type_badge(ui, pal, &f.name);
-                        ui.add_space(6.0);
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
+                    let narrow = ui.available_width() < 540.0;
+                    let draw_info = |ui: &mut egui::Ui| {
+                        ui.horizontal(|ui| {
+                            file_type_badge(ui, pal, &f.name);
+                            ui.add_space(6.0);
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    let name_w = if f.auto_send {
+                                        (ui.available_width() - 56.0).max(50.0)
+                                    } else {
+                                        ui.available_width()
+                                    };
+                                    ui.scope(|ui| {
+                                        ui.set_max_width(name_w);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(truncate_middle(&f.name, 40))
+                                                    .strong()
+                                                    .color(pal.text_primary),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&f.name);
+                                    });
+                                    if f.auto_send {
+                                        status_pill(ui, "Auto", pal.nav_active_bg, pal.primary);
+                                    }
+                                });
                                 ui.label(
-                                    RichText::new(truncate_middle(&f.name, 40))
-                                        .strong()
-                                        .color(pal.text_primary),
-                                )
-                                .on_hover_text(&f.name);
-                                if f.auto_send {
-                                    status_pill(ui, "Auto", pal.nav_active_bg, pal.primary);
+                                    RichText::new(format!(
+                                        "{} • {}",
+                                        format_bytes(f.size),
+                                        relative_age(f.added_unix)
+                                    ))
+                                    .size(11.5)
+                                    .color(pal.text_muted),
+                                );
+                            });
+                        });
+                    };
+                    if narrow {
+                        ui.vertical(|ui| {
+                            draw_info(ui);
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if secondary_btn(ui, pal, "Open").clicked() {
+                                    let _ = open::that(&path);
+                                }
+                                if secondary_btn(ui, pal, "Open Folder").clicked() {
+                                    if let Some(parent) = path.parent() {
+                                        let _ = open::that(parent);
+                                    }
+                                }
+                                if secondary_btn(ui, pal, "Remove").clicked() {
+                                    remove_id = Some(f.id.clone());
                                 }
                             });
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} • {}",
-                                    format_bytes(f.size),
-                                    relative_age(f.added_unix)
-                                ))
-                                .size(11.5)
-                                .color(pal.text_muted),
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            let info_w = (ui.available_width() - 260.0).max(120.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(info_w, 0.0),
+                                Layout::top_down(Align::Min),
+                                draw_info,
                             );
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if secondary_btn(ui, pal, "Remove").clicked() {
-                                remove_id = Some(f.id.clone());
-                            }
-                            if secondary_btn(ui, pal, "Open Folder").clicked() {
-                                if let Some(parent) = path.parent() {
-                                    let _ = open::that(parent);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if secondary_btn(ui, pal, "Remove").clicked() {
+                                    remove_id = Some(f.id.clone());
                                 }
-                            }
-                            if secondary_btn(ui, pal, "Open").clicked() {
-                                let _ = open::that(&path);
-                            }
+                                if secondary_btn(ui, pal, "Open Folder").clicked() {
+                                    if let Some(parent) = path.parent() {
+                                        let _ = open::that(parent);
+                                    }
+                                }
+                                if secondary_btn(ui, pal, "Open").clicked() {
+                                    let _ = open::that(&path);
+                                }
+                            });
                         });
-                    });
+                    }
                 });
                 ui.add_space(6.0);
             }
@@ -256,43 +301,77 @@ impl LiteLinkApp {
             for f in received {
                 squircle_card(pal.bg_card, pal.border, 12.0).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        file_type_badge(ui, pal, &f.name);
-                        ui.add_space(6.0);
+                    let narrow = ui.available_width() < 480.0;
+                    let draw_info = |ui: &mut egui::Ui| {
+                        ui.horizontal(|ui| {
+                            file_type_badge(ui, pal, &f.name);
+                            ui.add_space(6.0);
+                            ui.vertical(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(truncate_middle(&f.name, 40))
+                                            .strong()
+                                            .color(pal.text_primary),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&f.name);
+                                let from = if f.from_device.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" • from {}", f.from_device)
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!(
+                                            "{} • {}{}",
+                                            format_bytes(f.size),
+                                            relative_age(f.received_unix),
+                                            from
+                                        ))
+                                        .size(11.5)
+                                        .color(pal.text_muted),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                        });
+                    };
+                    if narrow {
                         ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(truncate_middle(&f.name, 40))
-                                    .strong()
-                                    .color(pal.text_primary),
-                            )
-                            .on_hover_text(&f.name);
-                            let from = if f.from_device.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" • from {}", f.from_device)
-                            };
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} • {}{}",
-                                    format_bytes(f.size),
-                                    relative_age(f.received_unix),
-                                    from
-                                ))
-                                .size(11.5)
-                                .color(pal.text_muted),
-                            );
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if secondary_btn(ui, pal, "Open Folder").clicked() {
-                                if let Some(parent) = Path::new(&f.saved_path).parent() {
-                                    let _ = open::that(parent);
+                            draw_info(ui);
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if secondary_btn(ui, pal, "Open").clicked() {
+                                    let _ = open::that(&f.saved_path);
                                 }
-                            }
-                            if secondary_btn(ui, pal, "Open").clicked() {
-                                let _ = open::that(&f.saved_path);
-                            }
+                                if secondary_btn(ui, pal, "Open Folder").clicked() {
+                                    if let Some(parent) = Path::new(&f.saved_path).parent() {
+                                        let _ = open::that(parent);
+                                    }
+                                }
+                            });
                         });
-                    });
+                    } else {
+                        ui.horizontal(|ui| {
+                            let info_w = (ui.available_width() - 185.0).max(120.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(info_w, 0.0),
+                                Layout::top_down(Align::Min),
+                                draw_info,
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if secondary_btn(ui, pal, "Open Folder").clicked() {
+                                    if let Some(parent) = Path::new(&f.saved_path).parent() {
+                                        let _ = open::that(parent);
+                                    }
+                                }
+                                if secondary_btn(ui, pal, "Open").clicked() {
+                                    let _ = open::that(&f.saved_path);
+                                }
+                            });
+                        });
+                    }
                 });
                 ui.add_space(6.0);
             }
@@ -375,7 +454,20 @@ impl LiteLinkApp {
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if secondary_btn(ui, pal, "Copy").clicked() {
-                            let _ = write_system_clipboard(&entry.text);
+                            let text = entry.text.clone();
+                            let st = self.state.clone();
+                            let ctx_bg = ui.ctx().clone();
+                            let _ = std::thread::Builder::new()
+                                .name("litelink-copy-clip".to_string())
+                                .spawn(move || {
+                                    match write_system_clipboard(&text) {
+                                        Ok(()) => st.push_activity("Copied clipboard history item"),
+                                        Err(err) => {
+                                            st.push_activity(format!("Failed to copy text: {err}"))
+                                        }
+                                    }
+                                    ctx_bg.request_repaint();
+                                });
                         }
                     });
                 });

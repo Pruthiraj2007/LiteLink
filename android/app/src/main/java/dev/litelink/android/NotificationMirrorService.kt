@@ -11,7 +11,6 @@ import android.media.session.PlaybackState
 import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import android.view.KeyEvent
 import org.json.JSONObject
 
 class NotificationMirrorService : NotificationListenerService() {
@@ -78,21 +77,35 @@ class NotificationMirrorService : NotificationListenerService() {
                         controller.adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
                         true
                     }
-                    else -> {
-                        val key = when (action) {
-                            "play_pause" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
-                            else -> return false
-                        }
-                        controller.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
-                        controller.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_UP, key))
-                    }
+                    else -> false
                 }
             }.getOrDefault(false)
         }
     }
 
+    // Bounded set of notification keys we actually forwarded so removals for skipped/ongoing
+    // notifications are never echoed to the PC.
+    private val forwardedKeys = LinkedHashSet<String>()
+
+    private fun trackForwardedKey(key: String) {
+        synchronized(forwardedKeys) {
+            forwardedKeys.remove(key)
+            forwardedKeys.add(key)
+            while (forwardedKeys.size > 256) {
+                val it = forwardedKeys.iterator()
+                if (it.hasNext()) {
+                    it.next()
+                    it.remove()
+                }
+            }
+        }
+    }
+
     override fun onListenerConnected() {
         instance = this
+        if (LiteLinkService.activeInstance == null) {
+            LiteLinkService.cancelStaleMediaNotification(this)
+        }
     }
 
     override fun onListenerDisconnected() {
@@ -101,12 +114,14 @@ class NotificationMirrorService : NotificationListenerService() {
 
     override fun onDestroy() {
         instance = null
+        synchronized(forwardedKeys) { forwardedKeys.clear() }
         super.onDestroy()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
-        if ((sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        val flags = sbn.notification.flags
+        if ((flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
         val extras = sbn.notification.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
@@ -160,22 +175,50 @@ class NotificationMirrorService : NotificationListenerService() {
             return
         }
 
-        if (sbn.isOngoing) return
+        // Filter background/service/ongoing/non-clearable alerts after media forwarding.
+        val category = sbn.notification.category
+        if (sbn.isOngoing ||
+            (flags and Notification.FLAG_FOREGROUND_SERVICE) != 0 ||
+            (flags and Notification.FLAG_NO_CLEAR) != 0 ||
+            category == Notification.CATEGORY_SERVICE ||
+            category == Notification.CATEGORY_STATUS
+        ) {
+            return
+        }
 
+        // Suppress duplicate app label when title simply repeats the app name.
+        val trimmedTitle = title.trim()
+        val trimmedBody = body.trim()
+        val displayTitle: String
+        val displayBody: String
+        if (trimmedTitle.equals(appLabel.trim(), ignoreCase = true)) {
+            if (trimmedBody.isBlank()) return
+            displayTitle = trimmedBody
+            displayBody = ""
+        } else {
+            displayTitle = trimmedTitle
+            displayBody = trimmedBody
+        }
+        if (displayTitle.isBlank() && displayBody.isBlank()) return
+
+        trackForwardedKey(sbn.key)
         LiteLinkService.recordNotifItem(
-            MirroredNotifItem(id = sbn.key, app = appLabel, title = title, body = body)
+            MirroredNotifItem(id = sbn.key, app = appLabel, title = displayTitle, body = displayBody)
         )
         LiteLinkService.activeInstance?.sendJson(JSONObject().apply {
             put("type", "notification")
             put("id", sbn.key)
             put("app", appLabel)
             put("package_name", sbn.packageName)
-            put("title", title)
-            put("body", body)
+            put("title", displayTitle)
+            put("body", displayBody)
         })
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        val wasForwarded = synchronized(forwardedKeys) { forwardedKeys.remove(sbn.key) }
+        if (!wasForwarded) return
+        LiteLinkService.removeNotifItem(sbn.key)
         LiteLinkService.activeInstance?.sendJson(JSONObject().apply {
             put("type", "notification_removed")
             put("id", sbn.key)
